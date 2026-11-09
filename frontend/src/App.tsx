@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import ChessBoard from "./components/ChessBoard";
 import "./App.css";
 
 function App() {
@@ -11,6 +12,7 @@ function App() {
         if (!response.ok) {
           throw new Error("Backend returned an error");
         }
+
         return response.json();
       })
       .then((data) => {
@@ -24,11 +26,48 @@ function App() {
   }, []);
 
   return (
-    <main>
-      <h1>3D Chess Game</h1>
-      <h2>Frontend: React</h2>
-      <p>Backend status: {status}</p>
-      <p>Application: {application}</p>
+    <main className="game-container">
+      <header className="game-header">
+        <div>
+          <h1>ANIMAL CHESS</h1>
+          <p className="subtitle">A new dimension of chess</p>
+        </div>
+
+        <div className="backend-status">
+          <span
+            className={status === "UP" ? "status-online" : "status-offline"}
+          />
+          Backend: {status}
+        </div>
+      </header>
+
+      <section className="game-layout">
+        <div className="board-section">
+          <h2>CLASSIC CHESS</h2>
+          <ChessBoard />
+        </div>
+
+        <aside className="game-sidebar">
+          <h2>GAME INFORMATION</h2>
+
+          <div className="info-card">
+            <p>Current Mode</p>
+            <h3>Local Game</h3>
+          </div>
+
+          <div className="info-card">
+            <p>Pieces</p>
+            <h3>32</h3>
+          </div>
+
+          <div className="info-card">
+            <p>Backend Application</p>
+            <h3>{application || "Waiting..."}</h3>
+          </div>
+
+          <p className="game-message">Select a chess piece to begin.</p>
+        </aside>
+      </section>
     </main>
   );
 }
