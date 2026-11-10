@@ -287,4 +287,111 @@
   color: #bda98b;
 }
 
-/*gjiugiugug*/
+/* Captured pieces section */
+.captured-pieces {
+  margin-top: 20px;
+  padding: 15px;
+  background: #24211e;
+  border: 1px solid #514638;
+  border-radius: 8px;
+  color: #f5e8d0;
+}
+
+.captured-pieces h3 {
+  margin-top: 0;
+}
+
+.captured-group {
+  margin-top: 15px;
+}
+
+.captured-group h4 {
+  margin-bottom: 8px;
+}
+
+.captured-piece-list {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #bda98b;
+}
+
+.captured-piece-list .chess-piece {
+  font-size: 30px;
+}
+/* Game Status Panel */
+.game-status-panel {
+  margin-bottom: 15px;
+  padding: 15px 18px;
+  border: 1px solid #514638;
+  border-left: 5px solid #8b6b45;
+  border-radius: 8px;
+  background: #24211e;
+}
+
+.status-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.status-heading h3 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.game-status-panel p {
+  margin: 8px 0 0;
+  color: #c8bba7;
+}
+
+.status-indicator {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #bda98b;
+}
+
+/* Normal game */
+.status-playing {
+  border-left-color: #16a34a;
+}
+
+.status-playing .status-indicator {
+  background: #16a34a;
+}
+
+/* Check */
+.status-check {
+  border-left-color: #eab308;
+}
+
+.status-check .status-indicator {
+  background: #eab308;
+}
+
+/* Checkmate */
+.status-checkmate {
+  border-left-color: #ef4444;
+}
+
+.status-checkmate .status-indicator {
+  background: #ef4444;
+}
+
+/* Draw */
+.status-draw {
+  border-left-color: #60a5fa;
+}
+
+.status-draw .status-indicator {
+  background: #60a5fa;
+}
+
+/* Error message */
+.game-status-panel .game-error {
+  color: #f87171;
+  font-weight: 600;
+}
