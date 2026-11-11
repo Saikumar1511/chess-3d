@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Chess } from "chess.js";
 
 import ChessSquare from "./ChessSquare";
+import GameStatus from "./GameStatus";
 
 import type { ChessPiece } from "../features/chess/chessTypes";
 import ChessPieceComponent from "./ChessPiece";
@@ -254,21 +255,12 @@ function ChessBoard() {
   return (
     <div>
       {/* Game Status Panel */}
-      <div
-        className={`game-status-panel status-${gameStatusType}`}
-        role="status"
-        aria-live="polite"
-      >
-        <div className="status-heading">
-          <span className="status-indicator"></span>
-
-          <h3>{gameStatusTitle}</h3>
-        </div>
-
-        <p>{gameStatusMessage}</p>
-
-        {error && <p className="game-error">{error}</p>}
-      </div>
+      <GameStatus
+        title={gameStatusTitle}
+        message={gameStatusMessage}
+        type={gameStatusType}
+        error={error}
+      />
 
       <div className="chess-board">
         {chessPosition.map((row, rowIndex) =>
