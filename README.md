@@ -2,6 +2,40 @@
 
 **A modern chess application that transforms traditional 2D chess into an interactive 3D animal-themed battlefield, featuring realistic 3D characters, animations, sound effects, and multiplayer gameplay.**
 
+## MySQL configuration
+
+Set `SPRING_DATASOURCE_PASSWORD` in the backend process environment or your IDE's
+local run configuration. Spring Boot also accepts `SPRING_DATASOURCE_URL` and
+`SPRING_DATASOURCE_USERNAME` to override the local defaults.
+
+For local development you can instead put `spring.datasource.password=...`
+in the Git-ignored `chess-local.properties` in the backend process working
+directory (normally `backend/`). Use a new password for any account that
+used the previously committed value. Keep database secrets out of Vite.
+
+## Multiplayer networking
+
+For testing on a trusted local network, start Spring Boot on the host computer.
+In `frontend`, run `npm run dev -- --host 0.0.0.0`. Open the Network URL
+printed by Vite on both devices. Allow the Vite port through the host's private
+network firewall if needed. Keep the development server off the public internet.
+
+The browser uses `/api` on the current origin. Vite forwards these requests to
+Spring Boot on the host's loopback port 8080. To change this destination,
+copy `frontend/.env.example` to `frontend/.env.local`, edit `API_PROXY_TARGET`
+and restart Vite.
+
+For production, serve `frontend/dist` over HTTPS and reverse proxy `/api/**`
+to Spring Boot, preserving the path, public host, scheme and authorization
+header. Configure forwarded headers on the trusted proxy and backend if TLS
+terminates at the proxy. The Vite proxy is not bundled into the static build.
+
+For separate origins, set `VITE_API_BASE_URL=https://api.example.com/api`
+before building the frontend and set `CHESS_ALLOWED_ORIGINS=https://chess.example.com`
+in the Spring Boot environment before startup. Use the actual addresses.
+Multiple frontend origins can be comma-separated. Include any nonstandard
+ports and omit paths and trailing slashes from origins.
+
 ## 1. Introduction
 
 Chess has traditionally been played on a two-dimensional board using symbolic pieces such as pawns, rooks, knights, bishops, queens, and kings.

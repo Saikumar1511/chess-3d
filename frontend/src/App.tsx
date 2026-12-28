@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import ChessBoard from "./components/ChessBoard";
-import { createGame, getGame, getGames, joinGame } from "./services/gameApi";
+import { createGame, getGame, getGames, getHealth, hasSeat, joinGame } from "./services/gameApi";
 import type { GameResponse } from "./services/gameTypes";
 import "./App.css";
 
@@ -29,38 +29,27 @@ function App() {
           : selectedGame.blackPlayerName) ?? "")
       : currentPlayerName;
 
-  async function resumeSharedGame() {
+  async function resumeGame() {
     const id = Number(gameId);
-    if (
-      !Number.isSafeInteger(id) ||
-      id <= 0 ||
-      !whitePlayerName.trim() ||
-      !blackPlayerName.trim()
-    ) {
-      setError(
-        "Enter the game ID and both player names to resume on this device.",
-      );
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      setError("Enter a valid Game ID.");
       return;
     }
     setLoading(true);
     setMessage("");
     setError("");
     try {
-      const saved = await getGame(id);
-      if (
-        !saved.blackPlayerName ||
-        saved.whitePlayerName !== whitePlayerName.trim() ||
-        saved.blackPlayerName !== blackPlayerName.trim()
-      ) {
-        setError(
-          "Use the original White and Black names for a game both players have joined.",
-        );
+      const white = hasSeat(id, "WHITE");
+      const black = hasSeat(id, "BLACK");
+      if (!white && !black) {
+        setError("Resume in the tab where you created or joined this game.");
         return;
       }
+      const saved = await getGame(id);
       setSelectedGame(saved);
-      setCurrentPlayerName(saved.whitePlayerName);
-      setShared(true);
-      setMessage(`Game #${saved.id} opened for both players on this device.`);
+      setCurrentPlayerName(white ? saved.whitePlayerName : saved.blackPlayerName ?? "");
+      setShared(white && black);
+      setMessage(`Game #${saved.id} resumed.`);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Unable to resume the game.",
@@ -80,13 +69,7 @@ function App() {
   }
 
   useEffect(() => {
-    fetch("http://localhost:8080/api/health")
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error("Backend returned an error");
-        }
-        return response.json();
-      })
+    getHealth()
       .then((data) => {
         setStatus(data.status);
         setApplication(data.application);
@@ -149,11 +132,7 @@ function App() {
 
       setSelectedGame(game);
       // Only a tab that already holds White can become shared by joining.
-      const sameTab =
-        selectedGame?.id === game.id &&
-        selectedGame.status === "WAITING" &&
-        currentPlayerName === game.whitePlayerName;
-      setShared(sameTab);
+      setShared(hasSeat(game.id, "WHITE"));
       setCurrentPlayerName(game.blackPlayerName ?? blackPlayerName.trim());
       setGameId(String(game.id));
       setMessage(`Successfully joined game #${game.id}.`);
@@ -237,13 +216,12 @@ function App() {
         </div>
 
         <div className="board-controls" style={{ flexWrap: "wrap" }}>
-          <button disabled={loading} onClick={resumeSharedGame}>
-            Resume with both names
+          <button disabled={loading} onClick={resumeGame}>
+            Resume in this tab
           </button>
         </div>
         <p>
-          For an existing shared game, enter the original White name, Black name
-          and game ID above.
+          Enter the game ID in the original tab. Refreshing keeps your seat. Closing the tab can lose access.
         </p>
         {message && <p className="lobby-message">{message}</p>}
         {error && <p className="lobby-error">{error}</p>}

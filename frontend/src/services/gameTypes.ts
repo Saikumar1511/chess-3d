@@ -7,7 +7,11 @@ export interface GameResponse {
   createdAt: string;
   gameResult: string | null;
   currentFen: string;
+  undoRequestedBy: "WHITE" | "BLACK" | null;
+  undoRequestId: string | null;
 }
+
+export type UndoAction = "REQUEST" | "ACCEPT" | "DECLINE" | "CANCEL";
 
 export interface ChessMoveResponse {
   id: number;

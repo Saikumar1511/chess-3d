@@ -50,6 +50,7 @@ target/
 # Environment variables
 .env
 .env.local
+chess-local.properties
 
 # Logs
 *.log

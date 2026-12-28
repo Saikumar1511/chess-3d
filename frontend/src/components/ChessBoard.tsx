@@ -1,15 +1,15 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Chess } from "chess.js";
+import { expectedPosition, matchesPosition } from "../services/position";
 
 import ChessSquare from "./ChessSquare";
 import GameStatus from "./GameStatus";
 
 import type { ChessPiece } from "../features/chess/chessTypes";
-import type { GameResponse } from "../services/gameTypes";
+import type { GameResponse, UndoAction } from "../services/gameTypes";
 
 import {
-  getGame,
-  getMoveHistory,
+  syncGame,
   submitMove,
   undoMove,
 } from "../services/gameApi";
@@ -74,7 +74,13 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
   const [revision, setRevision] = useState(0);
   const version = useRef(0);
   const saving = useRef(false);
-  const lastLine = useRef("");
+  const [lastMoveId, setLastMoveId] = useState<number | null>(null);
+  const synced = useRef<{
+    gameId: number;
+    cursor?: number;
+    moves: string[];
+    position: ReturnType<typeof expectedPosition>;
+  } | null>(null);
   const { chess, capturedPieces, moveHistory } = useMemo(() => replay(line), [line]);
   const chessPosition = chess.board();
   const legalMoves = selectedSquare
@@ -94,20 +100,33 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
     const token = ++version.current;
     async function sync(id: number) {
       try {
-        const [snapshot, history] = await Promise.all([getGame(id), getMoveHistory(id)]);
+        const previous = synced.current?.gameId === id ? synced.current : null;
+        const { game: snapshot, reset, moves: tail } = await syncGame(id, previous?.cursor);
         if (disposed || token !== version.current) return;
-        const moves = history.sort((a, b) => a.plyNumber - b.plyNumber)
-          .map(move => move.uciMove.toLowerCase());
-        const key = moves.join(" ");
-        // The two reads may straddle a move. Compare placement, turn and
-        // castling rights, allowing different en passant conventions.
-        const position = (fen: string) => fen.split(" ").slice(0, 3).join(" ");
-        if (position(replay(moves).chess.fen()) !== position(snapshot.currentFen)) {
+        let next = previous;
+        if (!previous || tail.length || (reset && previous.moves.length)) {
+          const prefix = reset || !previous ? [] : previous.moves;
+          const moves = prefix.concat(tail.map((move, index) => {
+            if (move.plyNumber !== prefix.length + index + 1) {
+              throw new Error("Move history is incomplete.");
+            }
+            return move.uciMove.toLowerCase();
+          }));
+          next = {
+            gameId: id,
+            cursor: tail.at(-1)?.id,
+            moves,
+            position: expectedPosition(replay(moves).chess, moves.at(-1)),
+          };
+        }
+        if (!next || !matchesPosition(next.position, snapshot.currentFen, snapshot.currentTurn)) {
+          synced.current = null;
           throw new Error("The board and move history differ.");
         }
-        if (lastLine.current !== key) {
-          lastLine.current = key;
-          setLine(moves);
+        if (next !== previous) {
+          synced.current = next;
+          setLine(next.moves);
+          setLastMoveId(next.cursor ?? null);
           setSelectedSquare(null);
           setPromotion(null);
           setError("");
@@ -132,7 +151,7 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
     };
   }, [gameId, revision, onGameUpdated]);
 
-  async function play(uci: string | null) {
+  async function play(uci: string | null, action: UndoAction = "REQUEST") {
     if (saving.current || !ready) return;
     setSelectedSquare(null);
     setPromotion(null);
@@ -141,14 +160,22 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
       setLine(previous => uci ? [...previous, uci] : previous.slice(0, -1));
       return;
     }
+    if (!side) return;
     // Discard any poll that started before this write.
     saving.current = true;
     version.current++;
     setBusy(true);
     setReady(false);
     try {
-      if (uci) await submitMove(gameId, playerName, uci);
-      else await undoMove(gameId, playerName);
+      if (uci) await submitMove(gameId, side, uci);
+      else if (game && lastMoveId !== null) {
+        const result = await undoMove(gameId, side, action, lastMoveId, game.undoRequestId);
+        // Shared boards hold both seat credentials. The server still checks each one.
+        if (shared && action === "REQUEST" && result.undoRequestId) {
+          const opponent = side === "WHITE" ? "BLACK" : "WHITE";
+          await undoMove(gameId, opponent, "ACCEPT", lastMoveId, result.undoRequestId);
+        }
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save change.");
     } finally {
@@ -175,6 +202,7 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
     }
   }
 
+  const undoDisabled = !ready || busy || !line.length || (!!game && (!side || !lastMoveId));
   const currentPlayer = chess.turn() === "w" ? "White" : "Black";
 
   const winner = chess.turn() === "w" ? "Black" : "White";
@@ -336,10 +364,30 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
             New Game
           </button>
         )}
-        <button type="button" onClick={() => void play(null)}
-          disabled={!ready || busy || !line.length || (game !== null && !side)}>
-          Undo
-        </button>
+        {game?.undoRequestedBy ? (
+          game.undoRequestedBy === side ? (
+            <>
+              <span role="status">Waiting for undo approval.</span>
+              <button disabled={undoDisabled} onClick={() => void play(null, "CANCEL")}>
+                Cancel request
+              </button>
+            </>
+          ) : (
+            <>
+              <span role="status">{game.undoRequestedBy === "WHITE" ? "White" : "Black"} requests undo of {moveHistory.at(-1)}.</span>
+              <button disabled={undoDisabled} onClick={() => void play(null, "ACCEPT")}>
+                Accept undo
+              </button>
+              <button disabled={undoDisabled} onClick={() => void play(null, "DECLINE")}>
+                Decline
+              </button>
+            </>
+          )
+        ) : (
+          <button type="button" onClick={() => void play(null)} disabled={undoDisabled}>
+            {game && !shared ? "Request undo" : "Undo"}
+          </button>
+        )}
       </div>
 
       {/* Captured pieces */}

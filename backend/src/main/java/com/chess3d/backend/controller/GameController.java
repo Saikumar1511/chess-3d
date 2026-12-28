@@ -4,8 +4,10 @@ package com.chess3d.backend.controller;
 import com.chess3d.backend.dto.ChessMoveResponse;
 import com.chess3d.backend.dto.CreateGameRequest;
 import com.chess3d.backend.dto.GameResponse;
+import com.chess3d.backend.dto.GameSync;
 import com.chess3d.backend.dto.JoinGameRequest;
 import com.chess3d.backend.dto.SubmitMoveRequest;
+import com.chess3d.backend.dto.PlayerSession;
 import com.chess3d.backend.dto.UndoMoveRequest;
 import com.chess3d.backend.service.GameService;
 import jakarta.validation.Valid;
@@ -17,7 +19,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-@CrossOrigin(origins = "http://localhost:5173")
 @RestController
 @RequestMapping("/api/games")
 public class GameController {
@@ -29,12 +30,13 @@ public class GameController {
     }
 
     @PostMapping
-    public ResponseEntity<GameResponse> createGame(
+    public ResponseEntity<PlayerSession> createGame(
             @Valid @RequestBody CreateGameRequest request) {
 
-        GameResponse response = gameService.createGame(request);
+        PlayerSession response = gameService.createGame(request);
         return ResponseEntity
                 .status(HttpStatus.CREATED)
+                .header("Cache-Control", "no-store")
                 .body(response);
     }
 
@@ -56,28 +58,34 @@ public class GameController {
     }
 
     @PostMapping("/{id}/join")
-    public ResponseEntity<GameResponse> joinGame(
+    public ResponseEntity<PlayerSession> joinGame(
             @PathVariable Long id,
             @Valid @RequestBody JoinGameRequest request) {
 
-        GameResponse response = gameService.joinGame(
+        PlayerSession response = gameService.joinGame(
                 id,
                 request.blackPlayerName());
 
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok().header("Cache-Control", "no-store").body(response);
     }
 
     @PostMapping("/{id}/moves")
     public ResponseEntity<ChessMoveResponse> makeMove(
             @PathVariable Long id,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
             @Valid @RequestBody SubmitMoveRequest request) {
 
         ChessMoveResponse response = gameService.makeMove(
                 id,
-                request.playerName(),
+                authorization,
                 request.uciMove());
 
         return ResponseEntity.ok(response);
+    }
+
+    @GetMapping("/{id}/sync")
+    public GameSync syncGame(@PathVariable Long id, @RequestParam(required = false) Long afterId) {
+        return gameService.syncGame(id, afterId);
     }
 
     @GetMapping("/{id}/moves")
@@ -92,9 +100,10 @@ public class GameController {
     @PostMapping("/{id}/undo")
     public ResponseEntity<GameResponse> undoLastMove(
             @PathVariable Long id,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
             @Valid @RequestBody UndoMoveRequest request) {
 
-        GameResponse response = gameService.undoLastMove(id, request.playerName());
+        GameResponse response = gameService.undoLastMove(id, authorization, request);
 
         return ResponseEntity.ok(response);
     }

@@ -3,6 +3,7 @@ package com.chess3d.backend.service;
 
 import com.chess3d.backend.dto.CreateGameRequest;
 import com.chess3d.backend.dto.GameResponse;
+import com.chess3d.backend.dto.GameSync;
 import com.chess3d.backend.dto.ChessMoveResponse;
 import com.chess3d.backend.entity.Game;
 import com.chess3d.backend.entity.GameMove;
@@ -15,8 +16,16 @@ import com.github.bhlangonijr.chesslib.move.Move;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.chess3d.backend.dto.PlayerSession;
+import com.chess3d.backend.dto.UndoMoveRequest;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 
@@ -34,7 +43,32 @@ public class GameService {
         this.gameMoveRepository = gameMoveRepository;
     }
 
-    public GameResponse createGame(CreateGameRequest request) {
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private static String issueToken() {
+        byte[] bytes = new byte[32];
+        RANDOM.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static byte[] hash(String token) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private static String requirePlayer(Game game, String authorization) {
+        if (authorization != null && authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            byte[] digest = hash(authorization.substring(7));
+            if (MessageDigest.isEqual(digest, game.getWhiteTokenHash())) return "WHITE";
+            if (MessageDigest.isEqual(digest, game.getBlackTokenHash())) return "BLACK";
+        }
+        throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "A valid player token is required");
+    }
+
+    public PlayerSession createGame(CreateGameRequest request) {
 
         Game game = new Game();
 
@@ -48,9 +82,11 @@ public class GameService {
         Board board = new Board();
         game.setCurrentFen(board.getFen());
 
+        String token = issueToken();
+        game.setWhiteTokenHash(hash(token));
         Game savedGame = gameRepository.save(game);
 
-        return toResponse(savedGame);
+        return new PlayerSession(toResponse(savedGame), token);
     }
 
     public List<GameResponse> getAllGames() {
@@ -67,9 +103,10 @@ public class GameService {
                 .map(this::toResponse);
     }
 
-    public GameResponse joinGame(Long id, String blackPlayerName) {
+    @Transactional
+    public PlayerSession joinGame(Long id, String blackPlayerName) {
 
-        Game game = gameRepository.findById(id)
+        Game game = gameRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Game not found"));
 
@@ -87,16 +124,21 @@ public class GameService {
                     "White and Black players must be different");
         }
 
+        if (game.getWhiteTokenHash() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Legacy game is read-only");
+        }
+        String token = issueToken();
+        game.setBlackTokenHash(hash(token));
         game.setBlackPlayerName(blackPlayerName);
         game.setStatus("ACTIVE");
 
-        return toResponse(gameRepository.save(game));
+        return new PlayerSession(toResponse(gameRepository.save(game)), token);
     }
 
     @Transactional
     public ChessMoveResponse makeMove(
             Long gameId,
-            String playerName,
+            String authorization,
             String uciMove) {
 
         // Lock this game row until the transaction finishes.
@@ -110,22 +152,11 @@ public class GameService {
                     "Game is not active");
         }
 
-        // Identify the player.
-        String playerColor;
+        String playerColor = requirePlayer(game, authorization);
 
-        if (game.getWhitePlayerName().equalsIgnoreCase(playerName)) {
-            playerColor = "WHITE";
-        } else if (game.getBlackPlayerName() != null
-                && game.getBlackPlayerName().equalsIgnoreCase(playerName)) {
-            playerColor = "BLACK";
-        } else {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "You are not a player in this game");
-        }
-
-        // Restore the board from its saved FEN.
-        Board board = loadBoard(game);
+        // FEN alone loses previous occurrences. Replay the surviving line after undo.
+        List<GameMove> history = gameMoveRepository.findByGameIdOrderByPlyNumberAsc(gameId);
+        Board board = loadBoard(game, history);
 
         // Check that the saved turn agrees with the chessboard.
         String boardTurn = board.getSideToMove().name();
@@ -175,6 +206,7 @@ public class GameService {
         // Save the updated board position and next turn.
         String newFen = board.getFen();
 
+        game.clearUndo();
         game.setCurrentFen(newFen);
         game.setCurrentTurn(board.getSideToMove().name());
 
@@ -188,7 +220,7 @@ public class GameService {
         }
 
         // Save the move in chronological order.
-        long nextPly = gameMoveRepository.countByGameId(gameId) + 1;
+        long nextPly = history.size() + 1L;
 
         GameMove gameMove = new GameMove();
         gameMove.setGame(game);
@@ -221,33 +253,48 @@ public class GameService {
                 .toList();
     }
 
-    private Board loadBoard(Game game) {
+    // Read the game and its move tail from one consistent MySQL snapshot.
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public GameSync syncGame(Long gameId, Long afterId) {
+        Game game = gameRepository.findById(gameId).orElseThrow(() ->
+                new ResponseStatusException(HttpStatus.NOT_FOUND, "Game not found"));
+        // Undo can replace a move at the same ply. Only reuse a surviving move ID.
+        Optional<GameMove> cursor = afterId == null ? Optional.empty()
+                : gameMoveRepository.findByGameIdAndId(gameId, afterId);
+        List<GameMove> tail = cursor.isPresent()
+                ? gameMoveRepository.findByGameIdAndPlyNumberGreaterThanOrderByPlyNumberAsc(
+                        gameId, cursor.get().getPlyNumber())
+                : gameMoveRepository.findByGameIdOrderByPlyNumberAsc(gameId);
+        return new GameSync(toResponse(game), cursor.isEmpty(),
+                tail.stream().map(this::toMoveResponse).toList());
+    }
 
+    private Board loadBoard(Game game, List<GameMove> history) {
         Board board = new Board();
-
-        if (game.getCurrentFen() != null
-                && !game.getCurrentFen().isBlank()) {
-
-            board.loadFromFen(game.getCurrentFen());
-
-        } else {
-            // Backward compatibility for games created before FEN storage.
-            List<GameMove> previousMoves = gameMoveRepository.findByGameIdOrderByPlyNumberAsc(
-                    game.getId());
-
-            if (!previousMoves.isEmpty()) {
-                String lastFen = previousMoves
-                        .get(previousMoves.size() - 1)
-                        .getFenAfter();
-
-                board.loadFromFen(lastFen);
+        for (GameMove previous : history) {
+            Move move = new Move(previous.getUciMove(), board.getSideToMove());
+            if (!board.doMove(move)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Cannot replay saved moves");
             }
         }
 
+        String savedFen = game.getCurrentFen();
+        if (savedFen != null && !savedFen.isBlank() && !savedFen.equals(board.getFen())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Game position and history disagree");
+        }
         return board;
     }
 
     private GameResponse toResponse(Game game) {
+
+        String fen = game.getCurrentFen();
+        if (fen == null || fen.isBlank()) {
+            // Older games may only have positions on their move records.
+            fen = gameMoveRepository.findFirstByGameIdOrderByPlyNumberDesc(game.getId())
+                    .map(GameMove::getFenAfter).filter(value -> !value.isBlank())
+                    .orElseGet(() -> loadBoard(game,
+                            gameMoveRepository.findByGameIdOrderByPlyNumberAsc(game.getId())).getFen());
+        }
 
         return new GameResponse(
                 game.getId(),
@@ -257,7 +304,9 @@ public class GameService {
                 game.getCurrentTurn(),
                 game.getCreatedAt(),
                 game.getGameResult(),
-                game.getCurrentFen());
+                fen,
+                game.getUndoRequestedBy(),
+                game.getUndoRequestId());
     }
 
     private ChessMoveResponse toMoveResponse(GameMove move) {
@@ -272,25 +321,14 @@ public class GameService {
     }
 
     @Transactional
-    public GameResponse undoLastMove(Long gameId, String playerName) {
+    public GameResponse undoLastMove(Long gameId, String authorization, UndoMoveRequest request) {
 
         // Lock the game so another move cannot be saved during undo.
         Game game = gameRepository.findByIdForUpdate(gameId)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Game not found"));
 
-        // Only the two players in this game can request undo.
-        boolean isWhitePlayer = game.getWhitePlayerName()
-                .equalsIgnoreCase(playerName);
-
-        boolean isBlackPlayer = game.getBlackPlayerName() != null
-                && game.getBlackPlayerName().equalsIgnoreCase(playerName);
-
-        if (!isWhitePlayer && !isBlackPlayer) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "You are not a player in this game");
-        }
+        String player = requirePlayer(game, authorization);
 
         // Retrieve all moves in chronological order.
         List<GameMove> moves = gameMoveRepository.findByGameIdOrderByPlyNumberAsc(gameId);
@@ -303,6 +341,33 @@ public class GameService {
 
         // The final entry is the latest move.
         GameMove latestMove = moves.get(moves.size() - 1);
+
+        if (!request.moveId().equals(latestMove.getId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The last move has changed");
+        }
+
+        String requester = game.getUndoRequestedBy();
+        if (request.action() == UndoMoveRequest.Action.REQUEST) {
+            if (requester != null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Undo already pending");
+            }
+            game.requestUndo(player);
+            return toResponse(game);
+        }
+
+        // A new request for the same move must not inherit an old approval.
+        if (requester == null || !game.getUndoRequestId().equals(request.requestId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Undo request has expired");
+        }
+        boolean cancel = request.action() == UndoMoveRequest.Action.CANCEL;
+        if (cancel != player.equals(requester)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Only the requester can cancel and only the opponent can respond");
+        }
+        game.clearUndo();
+        if (request.action() != UndoMoveRequest.Action.ACCEPT) {
+            return toResponse(game);
+        }
 
         // Restore the position before that move.
         String previousFen;
