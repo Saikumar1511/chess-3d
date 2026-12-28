@@ -1,3 +1,4 @@
+import { useAnimalAudio, type Animal } from "./AnimalAudio";
 import { useRef, useMemo, useState } from "react";
 import { Chess, type Square } from "chess.js";
 import AnimalPiece, { IdleFrames } from "./AnimalPiece";
@@ -198,8 +199,31 @@ function CaptureImpact({ duration }: { duration: number }) {
   );
 }
 
+// Start audio on the same render frame as AnimatedPiece. The move object
+// remains stable across selection changes, camera resets and server polls.
+function MoveSound({ move, player }: {
+  move: Transition | null;
+  player: ReturnType<typeof useAnimalAudio>["player"];
+}) {
+
+  useFrame(() => {
+    if (!player.changeMove(move)) return;
+    if (!move) return;
+    const animals: Record<ChessPiece["type"], Animal> = {
+      pawn: "wolf", rook: "elephant", bishop: "camel", queen: "tiger", king: "lion", knight: "horse",
+    };
+    const animal = animals[move.moving.type];
+    const victim = move.victim ? animals[move.victim.piece.type] : undefined;
+    const motion = move.motions[move.to];
+    void player.play(motion.duration, Boolean(move.victim), Math.abs(motion.dz) === 2, animal, Math.hypot(motion.dx, motion.dz), victim);
+  });
+  return null;
+}
+
 export default function Board3D({board, selected, targets, captures, onSquare, blackSide}: Props) {
   const [reset, setReset] = useState(0);
+  const {player, muted, setMuted, volume, setVolume} = useAnimalAudio();
+
   const fen = placement(board);
   const check = useMemo(() => checkedKing(fen), [fen]);
   const [scene, setScene] = useState<{
@@ -223,6 +247,7 @@ export default function Board3D({board, selected, targets, captures, onSquare, b
           gl={{antialias:true,alpha:true}}>
           <BoardEnvironment />
           <IdleFrames />
+          <MoveSound move={move} player={player} />
           {board.map((rank,r) => rank.map((piece,c) => {
             const square = "abcdefgh"[c]+(8-r);
             const capture = captures.includes(square);
@@ -273,6 +298,23 @@ export default function Board3D({board, selected, targets, captures, onSquare, b
       <div className="board-controls" style={{alignItems:"center",justifyContent:"center"}}>
         <button type="button" disabled={playing} onClick={() => setReset(n => n+1)}>Reset view</button>
         <small>Drag to rotate · Scroll or pinch to zoom</small>
+      </div>
+      <div className="board-controls" style={{alignItems:"center", justifyContent:"center",flexWrap:"wrap"}}>
+        <button type="button" aria-pressed={muted} onClick={() => {
+          if (volume === 0) setVolume(.65);
+          setMuted(!muted && volume > 0);
+        }}>{muted || volume === 0 ? "Unmute" : "Mute"}</button>
+        <label style={{display:"flex",alignItems:"center",gap:10}}>
+          Animal sounds
+          <input type="range" min="0" max="100" aria-label="Animal sound volume"
+            style={{accentColor:"#d9af69",width:"min(30vw,145px)"}}
+            value={Math.round(volume * 100)} onChange={event => {
+              const value = Number(event.currentTarget.value) / 100;
+              setVolume(value);
+              setMuted(value === 0);
+            }} />
+          <span style={{minWidth:48}}>{muted ? "Off" : Math.round(volume * 100) + "%"}</span>
+        </label>
       </div>
     </>
   );
