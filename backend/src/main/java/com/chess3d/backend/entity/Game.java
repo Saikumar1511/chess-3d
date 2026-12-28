@@ -33,6 +33,36 @@ public class Game {
     @Column(name = "game_result", length = 20)
     private String gameResult;
 
+    @Column(name = "white_token_hash", length = 32)
+    private byte[] whiteTokenHash;
+
+    @Column(name = "black_token_hash", length = 32)
+    private byte[] blackTokenHash;
+
+    public void setWhiteTokenHash(byte[] hash) { whiteTokenHash = hash; }
+    public void setBlackTokenHash(byte[] hash) { blackTokenHash = hash; }
+    public byte[] getWhiteTokenHash() { return whiteTokenHash; }
+    public byte[] getBlackTokenHash() { return blackTokenHash; }
+
+    @Column(name = "undo_requested_by", length = 5)
+    private String undoRequestedBy;
+
+    @Column(name = "undo_request_id", length = 36)
+    private String undoRequestId;
+
+    public String getUndoRequestedBy() { return undoRequestedBy; }
+    public String getUndoRequestId() { return undoRequestId; }
+
+    public void requestUndo(String color) {
+        undoRequestedBy = color;
+        undoRequestId = java.util.UUID.randomUUID().toString();
+    }
+
+    public void clearUndo() {
+        undoRequestedBy = null;
+        undoRequestId = null;
+    }
+
     // Required by JPA
     public Game() {
     }

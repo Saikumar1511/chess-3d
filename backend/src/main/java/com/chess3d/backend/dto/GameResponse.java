@@ -11,5 +11,7 @@ public record GameResponse(
                 String currentTurn,
                 LocalDateTime createdAt,
                 String gameResult,
-                String currentFen) {
+                String currentFen,
+                String undoRequestedBy,
+                String undoRequestId) {
 }

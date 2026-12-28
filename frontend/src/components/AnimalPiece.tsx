@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { AnimationMixer, LoopOnce, LoopRepeat, SkinnedMesh } from "three";
-import { GLTFLoader, type GLTF } from "three/addons/loaders/GLTFLoader.js";
+import type { GLTF } from "three/addons/loaders/GLTFLoader.js";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
 import type { PieceColor } from "../features/chess/chessTypes";
 import type { Motion } from "./AnimatedPiece";
@@ -28,7 +28,9 @@ const library = new Map<string, Promise<GLTF>>();
 function loadModel(file: string) {
   let request = library.get(file);
   if (!request) {
-    request = new GLTFLoader().loadAsync(import.meta.env.BASE_URL + "models/" + file);
+    request = import("three/addons/loaders/GLTFLoader.js").then(({ GLTFLoader }) =>
+      new GLTFLoader().loadAsync(import.meta.env.BASE_URL + "models/" + file)
+    );
     library.set(file, request);
     request.catch(() => library.delete(file));
   }

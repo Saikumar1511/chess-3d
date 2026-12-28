@@ -1,0 +1,126 @@
+package com.chess3d.backend;
+
+import com.chess3d.backend.dto.CreateGameRequest;
+import com.chess3d.backend.dto.PlayerSession;
+import com.chess3d.backend.dto.UndoMoveRequest;
+import static com.chess3d.backend.dto.UndoMoveRequest.Action.*;
+import com.chess3d.backend.service.GameService;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:joins;MODE=MySQL;LOCK_TIMEOUT=10000",
+        "spring.datasource.username=sa",
+        "spring.datasource.password=",
+        "spring.jpa.hibernate.ddl-auto=create-drop"
+})
+class ConcurrentJoinTests {
+    @Autowired
+    private GameService service;
+
+    @Autowired
+    private com.chess3d.backend.repository.GameRepository games;
+
+    @Test
+    void syncRecoversLegacyFenAndResetsReplacedCursor() {
+        var creator = service.createGame(new CreateGameRequest("Alice"));
+        Long id = creator.game().id();
+        String white = "Bearer " + creator.token();
+        String black = "Bearer " + service.joinGame(id, "Bob").token();
+        var game = games.findById(id).orElseThrow();
+        game.setCurrentFen(null);
+        games.save(game);
+        assertEquals(creator.game().currentFen(), service.syncGame(id, null).game().currentFen());
+        var first = service.makeMove(id, white, "e2e4");
+        game = games.findById(id).orElseThrow();
+        game.setCurrentFen(" ");
+        games.save(game);
+        assertEquals(first.fenAfter(), service.getGameById(id).orElseThrow().currentFen());
+        var idle = service.syncGame(id, first.id());
+        assertFalse(idle.reset());
+        assertTrue(idle.moves().isEmpty());
+        var second = service.makeMove(id, black, "e7e5");
+        var delta = service.syncGame(id, first.id());
+        assertFalse(delta.reset());
+        assertEquals(1, delta.moves().size());
+        assertEquals(second.id(), delta.moves().getFirst().id());
+        var pending = service.undoLastMove(id, white, new UndoMoveRequest(REQUEST, second.id(), null));
+        service.undoLastMove(id, black, new UndoMoveRequest(ACCEPT, second.id(), pending.undoRequestId()));
+        var replacement = service.makeMove(id, black, "c7c5");
+        var reset = service.syncGame(id, second.id());
+        assertTrue(reset.reset());
+        assertEquals(2, reset.moves().size());
+        assertEquals(replacement.id(), reset.moves().getLast().id());
+    }
+
+    @Test
+    void onlyOpponentCanApproveCurrentRequestForLatestMove() {
+        var creator = service.createGame(new CreateGameRequest("Alice"));
+        Long id = creator.game().id();
+        String white = "Bearer " + creator.token();
+        String black = "Bearer " + service.joinGame(id, "Bob").token();
+        Long move = service.makeMove(id, white, "e2e4").id();
+        var request = new UndoMoveRequest(REQUEST, move, null);
+        var pending = service.undoLastMove(id, black, request);
+        assertEquals("BLACK", service.getGameById(id).orElseThrow().undoRequestedBy());
+        assertEquals(1, service.getMoveHistory(id).size());
+        var accept = new UndoMoveRequest(ACCEPT, move, pending.undoRequestId());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> service.undoLastMove(id, black, accept)).getStatusCode());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.undoLastMove(id, white, request)).getStatusCode());
+        service.undoLastMove(id, white, new UndoMoveRequest(DECLINE, move, pending.undoRequestId()));
+        assertEquals(1, service.getMoveHistory(id).size());
+
+        var next = service.undoLastMove(id, black, request);
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.undoLastMove(id, white, accept)).getStatusCode());
+        service.undoLastMove(id, black, new UndoMoveRequest(CANCEL, move, next.undoRequestId()));
+        var last = service.undoLastMove(id, black, request);
+        service.makeMove(id, black, "e7e5");
+        assertNull(service.getGameById(id).orElseThrow().undoRequestId());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.undoLastMove(id, white,
+                        new UndoMoveRequest(ACCEPT, move, last.undoRequestId()))).getStatusCode());
+        assertEquals(2, service.getMoveHistory(id).size());
+    }
+
+    private PlayerSession claim(Long id, String name, CyclicBarrier start) throws Exception {
+        start.await(10, TimeUnit.SECONDS);
+        try {
+            return service.joinGame(id, name);
+        } catch (ResponseStatusException ex) {
+            assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+            return null;
+        }
+    }
+
+    @Test
+    void onlyOneConcurrentJoinClaimsBlack() throws Exception {
+        var white = service.createGame(new CreateGameRequest("Alice"));
+        Long id = white.game().id();
+        var start = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var bob = pool.submit(() -> claim(id, "Bob", start));
+            var carol = pool.submit(() -> claim(id, "Carol", start));
+            var first = bob.get(20, TimeUnit.SECONDS);
+            var second = carol.get(20, TimeUnit.SECONDS);
+            assertNotEquals(first == null, second == null, "Exactly one join must succeed");
+            var winner = first != null ? first : second;
+            var saved = service.getGameById(id).orElseThrow();
+            assertEquals("ACTIVE", saved.status());
+            assertEquals(first != null ? "Bob" : "Carol", saved.blackPlayerName());
+            assertEquals(winner.game().blackPlayerName(), saved.blackPlayerName());
+            service.makeMove(id, "Bearer " + white.token(), "e2e4");
+            service.makeMove(id, "Bearer " + winner.token(), "e7e5");
+        }
+    }
+}
