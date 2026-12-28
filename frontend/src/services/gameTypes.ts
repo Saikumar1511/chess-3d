@@ -1,0 +1,32 @@
+export interface GameResponse {
+  id: number;
+  whitePlayerName: string;
+  blackPlayerName: string | null;
+  status: "WAITING" | "ACTIVE" | "COMPLETED";
+  currentTurn: "WHITE" | "BLACK";
+  createdAt: string;
+  gameResult: string | null;
+  currentFen: string;
+}
+
+export interface ChessMoveResponse {
+  id: number;
+  plyNumber: number;
+  playerColor: "WHITE" | "BLACK";
+  uciMove: string;
+  fenAfter: string;
+  createdAt: string;
+}
+
+export interface CreateGameRequest {
+  whitePlayerName: string;
+}
+
+export interface JoinGameRequest {
+  blackPlayerName: string;
+}
+
+export interface SubmitMoveRequest {
+  playerName: string;
+  uciMove: string;
+}

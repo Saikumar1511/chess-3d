@@ -6,6 +6,7 @@ import com.chess3d.backend.dto.CreateGameRequest;
 import com.chess3d.backend.dto.GameResponse;
 import com.chess3d.backend.dto.JoinGameRequest;
 import com.chess3d.backend.dto.SubmitMoveRequest;
+import com.chess3d.backend.dto.UndoMoveRequest;
 import com.chess3d.backend.service.GameService;
 import jakarta.validation.Valid;
 
@@ -16,6 +17,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+@CrossOrigin(origins = "http://localhost:5173")
 @RestController
 @RequestMapping("/api/games")
 public class GameController {
@@ -85,6 +87,16 @@ public class GameController {
         List<ChessMoveResponse> moves = gameService.getMoveHistory(id);
 
         return ResponseEntity.ok(moves);
+    }
+
+    @PostMapping("/{id}/undo")
+    public ResponseEntity<GameResponse> undoLastMove(
+            @PathVariable Long id,
+            @Valid @RequestBody UndoMoveRequest request) {
+
+        GameResponse response = gameService.undoLastMove(id, request.playerName());
+
+        return ResponseEntity.ok(response);
     }
 
 }

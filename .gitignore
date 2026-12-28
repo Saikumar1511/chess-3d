@@ -1,22 +1,59 @@
+HELP.md
+target/
+.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
 
-# Java / Maven
-backend/target/
-*.class
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
 
-# Node.js / React
-frontend/node_modules/
-frontend/dist/
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
 
-# Environment variables and secrets
-.env
-.env.*
-!.env.example
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
 
-# IDE / operating system
+### VS Code ###
 .vscode/
+
+# Frontend dependencies
+node_modules/
+
+# Frontend build output
+dist/
+.vite/
+*.tsbuildinfo
+
+# Spring Boot / Maven
+target/
+
+# IDE files
 .idea/
-.DS_Store
-Thumbs.db
+*.iml
+
+# Environment variables
+.env
+.env.local
 
 # Logs
 *.log
+
+# Operating system
+.DS_Store
+Thumbs.db

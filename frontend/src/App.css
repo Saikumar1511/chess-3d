@@ -395,3 +395,134 @@
   color: #f87171;
   font-weight: 600;
 }
+
+/* Game Lobby */
+
+.lobby-section {
+  margin: 24px 0;
+  padding: 24px;
+  background: rgba(30, 30, 30, 0.75);
+  border: 1px solid rgba(212, 175, 55, 0.25);
+  border-radius: 12px;
+}
+
+.lobby-section h2 {
+  margin-top: 0;
+  color: #d4af37;
+}
+
+.lobby-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.lobby-card,
+.selected-game,
+.available-games {
+  padding: 18px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.lobby-card h3,
+.selected-game h3,
+.available-games h3 {
+  margin-top: 0;
+}
+
+.lobby-card p,
+.available-games p {
+  color: #c5c5c5;
+}
+
+.lobby-card input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid #555;
+  border-radius: 6px;
+  background: #242424;
+  color: white;
+  font: inherit;
+}
+
+.lobby-card button,
+.available-game button,
+.refresh-button {
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 6px;
+  background: #b58b35;
+  color: #171717;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.lobby-card button:disabled,
+.available-game button:disabled,
+.refresh-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.lobby-message {
+  color: #75d69c;
+  margin-top: 16px;
+}
+
+.lobby-error {
+  color: #ff7777;
+  margin-top: 16px;
+}
+
+.selected-game {
+  margin-top: 20px;
+}
+
+.local-warning {
+  color: #e5bd65;
+  font-size: 0.9rem;
+}
+
+.available-games {
+  margin-top: 20px;
+}
+
+.available-games-header,
+.available-game {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.available-games-header {
+  margin-bottom: 12px;
+}
+
+.available-games-header h3 {
+  margin-bottom: 0;
+}
+
+.available-game {
+  padding: 12px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+@media (max-width: 700px) {
+  .lobby-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .lobby-section {
+    padding: 16px;
+  }
+
+  .available-game {
+    align-items: flex-start;
+  }
+}
