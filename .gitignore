@@ -31,3 +31,29 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Frontend dependencies
+node_modules/
+
+# Frontend build output
+dist/
+.vite/
+*.tsbuildinfo
+
+# Spring Boot / Maven
+target/
+
+# IDE files
+.idea/
+*.iml
+
+# Environment variables
+.env
+.env.local
+
+# Logs
+*.log
+
+# Operating system
+.DS_Store
+Thumbs.db
