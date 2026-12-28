@@ -256,7 +256,8 @@ public class GameService {
                 game.getStatus(),
                 game.getCurrentTurn(),
                 game.getCreatedAt(),
-                game.getGameResult());
+                game.getGameResult(),
+                game.getCurrentFen());
     }
 
     private ChessMoveResponse toMoveResponse(GameMove move) {
@@ -268,5 +269,67 @@ public class GameService {
                 move.getUciMove(),
                 move.getFenAfter(),
                 move.getCreatedAt());
+    }
+
+    @Transactional
+    public GameResponse undoLastMove(Long gameId, String playerName) {
+
+        // Lock the game so another move cannot be saved during undo.
+        Game game = gameRepository.findByIdForUpdate(gameId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Game not found"));
+
+        // Only the two players in this game can request undo.
+        boolean isWhitePlayer = game.getWhitePlayerName()
+                .equalsIgnoreCase(playerName);
+
+        boolean isBlackPlayer = game.getBlackPlayerName() != null
+                && game.getBlackPlayerName().equalsIgnoreCase(playerName);
+
+        if (!isWhitePlayer && !isBlackPlayer) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "You are not a player in this game");
+        }
+
+        // Retrieve all moves in chronological order.
+        List<GameMove> moves = gameMoveRepository.findByGameIdOrderByPlyNumberAsc(gameId);
+
+        if (moves.isEmpty()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "There are no moves to undo");
+        }
+
+        // The final entry is the latest move.
+        GameMove latestMove = moves.get(moves.size() - 1);
+
+        // Restore the position before that move.
+        String previousFen;
+
+        if (moves.size() > 1) {
+            previousFen = moves.get(moves.size() - 2).getFenAfter();
+        } else {
+            // No previous moves: restore the standard starting position.
+            Board startingBoard = new Board();
+            previousFen = startingBoard.getFen();
+        }
+
+        // Restore the chessboard and determine whose turn it is.
+        Board board = new Board();
+        board.loadFromFen(previousFen);
+
+        // Delete the latest move from the database.
+        gameMoveRepository.delete(latestMove);
+
+        // Restore the game state.
+        game.setCurrentFen(previousFen);
+        game.setCurrentTurn(board.getSideToMove().name());
+        game.setStatus("ACTIVE");
+        game.setGameResult(null);
+
+        gameRepository.save(game);
+
+        return toResponse(game);
     }
 }

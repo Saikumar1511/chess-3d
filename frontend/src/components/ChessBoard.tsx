@@ -1,195 +1,179 @@
-import { useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Chess } from "chess.js";
 
 import ChessSquare from "./ChessSquare";
 import GameStatus from "./GameStatus";
 
 import type { ChessPiece } from "../features/chess/chessTypes";
+import type { GameResponse } from "../services/gameTypes";
+
+import {
+  getGame,
+  getMoveHistory,
+  submitMove,
+  undoMove,
+} from "../services/gameApi";
+
 import ChessPieceComponent from "./ChessPiece";
 
 import type { Square } from "chess.js";
-const STARTING_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const Board3D = lazy(() => import("./Board3D"));
+let webGLAvailable: boolean | undefined;
+function supports3D() {
+  if (webGLAvailable === undefined) {
+    const context = document.createElement("canvas").getContext("webgl2");
+    webGLAvailable = Boolean(context);
+    context?.getExtension("WEBGL_lose_context")?.loseContext();
+  }
+  return webGLAvailable;
+}
 
-function ChessBoard() {
-  // Store the current chess position in FEN format.
-  const [fen, setFen] = useState(STARTING_FEN);
+const pieceTypeMap = {
+  k: "king", q: "queen", r: "rook", b: "bishop", n: "knight", p: "pawn",
+} as const;
 
-  // Stores every board position, including the starting position.
-  const [fenHistory, setFenHistory] = useState<string[]>([STARTING_FEN]);
+interface ChessBoardProps {
+  game: GameResponse | null;
+  playerName: string;
+  shared?: boolean;
+  onGameUpdated: (game: GameResponse) => void;
+}
 
-  // Stores the moves in standard chess notation.
-  const [moveHistory, setMoveHistory] = useState<string[]>([]);
-
-  // Stores all pieces captured during the current game.
-  const [capturedPieces, setCapturedPieces] = useState<ChessPiece[]>([]);
-
-  // Stores captured-piece snapshots for every board position.
-  const [capturedPiecesHistory, setCapturedPiecesHistory] = useState<
-    ChessPiece[][]
-  >([[]]);
-
-  // Store the currently selected square.
-  const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
-
-  // Store any error message.
-  const [error, setError] = useState("");
-
-  // Create a chess game from the current position.
-  const chess = new Chess(fen);
-  // Check whether the game has ended.
-  const isGameOver = chess.isGameOver();
-
-  // Get all 64 squares from chess.js.
-  const chessPosition = chess.board();
-
-  // Get legal moves for the selected piece.
-  const legalMoves = selectedSquare
-    ? chess.moves({
-        square: selectedSquare,
-        verbose: true,
-      })
-    : [];
-
-  // Get the destination squares.
-  const legalTargets = legalMoves.map((move) => move.to);
-
-  // Convert chess.js piece types into our application types.
-  const pieceTypeMap = {
-    k: "king",
-    q: "queen",
-    r: "rook",
-    b: "bishop",
-    n: "knight",
-    p: "pawn",
-  } as const;
-  const handleUndo = () => {
-    // Cannot undo when no moves have been played.
-    if (fenHistory.length <= 1) {
-      return;
-    }
-
-    // Remove the latest board position.
-    const updatedHistory = fenHistory.slice(0, -1);
-
-    // Restore the previous board position.
-    const previousFen = updatedHistory[updatedHistory.length - 1];
-
-    // Restore the captured pieces from the previous position.
-    const updatedCapturedHistory = capturedPiecesHistory.slice(0, -1);
-
-    const previousCapturedPieces =
-      updatedCapturedHistory[updatedCapturedHistory.length - 1] ?? [];
-
-    setCapturedPiecesHistory(updatedCapturedHistory);
-    setCapturedPieces(previousCapturedPieces);
-
-    setFenHistory(updatedHistory);
-    setFen(previousFen);
-
-    // Remove the latest move from move history.
-    setMoveHistory((currentMoves) => currentMoves.slice(0, -1));
-
-    // Clear any selection and error.
-    setSelectedSquare(null);
-    setError("");
-  };
-
-  // Restart the game from the initial chess position.
-  const handleRestart = () => {
-    setFen(STARTING_FEN);
-    setFenHistory([STARTING_FEN]);
-    setMoveHistory([]);
-    setSelectedSquare(null);
-    setError("");
-    setCapturedPieces([]);
-    setCapturedPiecesHistory([[]]);
-  };
-
-  // Handle a square click.
-  const handleSquareClick = (row: number, col: number) => {
-    // Do not allow moves after the game has ended.
-    if (isGameOver) {
-      setSelectedSquare(null);
-      setError("Game over. Start a New Game to play again.");
-      return;
-    }
-    // Convert row and column into chess notation.
-    // Example: row 7, column 4 becomes e1.
-    const square = `${String.fromCharCode(97 + col)}${8 - row}` as Square;
-
-    // Find the piece occupying the clicked square.
-    const clickedPiece = chess.get(square);
-
-    // Check whether the clicked square is a legal destination.
-    const selectedMove = legalMoves.find((move) => move.to === square);
-
-    // If the destination is legal, execute the move.
-    if (selectedSquare && selectedMove) {
-      // Execute the move using chess.js.
-      const playedMove = chess.move({
-        from: selectedSquare,
-        to: square,
-        promotion: "q",
+// Replay the whole line so repetition, notation and captures survive undo.
+function replay(line: string[]) {
+  const chess = new Chess();
+  const capturedPieces: ChessPiece[] = [];
+  const moveHistory = line.map((uci, index) => {
+    const move = chess.move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci[4],
+    });
+    if (move.captured) {
+      capturedPieces.push({
+        id: `capture-${index}`,
+        type: pieceTypeMap[move.captured],
+        color: move.color === "w" ? "black" : "white",
       });
+    }
+    return move.san;
+  });
+  return { chess, capturedPieces, moveHistory };
+}
 
-      // Check whether the move captured another piece.
-      let updatedCapturedPieces = [...capturedPieces];
+function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBoardProps) {
+  const [use3D, setUse3D] = useState(supports3D);
+  const gameId = game?.id;
+  const [line, setLine] = useState<string[]>([]);
+  const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
+  const [promotion, setPromotion] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [syncError, setSyncError] = useState("");
+  const [ready, setReady] = useState(!game);
+  const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const version = useRef(0);
+  const saving = useRef(false);
+  const lastLine = useRef("");
+  const { chess, capturedPieces, moveHistory } = useMemo(() => replay(line), [line]);
+  const chessPosition = chess.board();
+  const legalMoves = selectedSquare
+    ? chess.moves({ square: selectedSquare, verbose: true })
+    : [];
+  const legalTargets = legalMoves.map(move => move.to);
+  const side = game?.whitePlayerName === playerName ? "WHITE"
+    : game?.blackPlayerName === playerName ? "BLACK" : null;
+  const isGameOver = game ? game.status === "COMPLETED" : chess.isGameOver();
+  const blocked = busy || !ready || isGameOver ||
+    (game !== null && (game.status !== "ACTIVE" || side !== game.currentTurn));
 
-      if (playedMove.captured) {
-        const capturedColor = playedMove.color === "w" ? "black" : "white";
-
-        const capturedPiece: ChessPiece = {
-          id: `captured-${fenHistory.length}`,
-          type: pieceTypeMap[playedMove.captured],
-          color: capturedColor,
-        };
-
-        updatedCapturedPieces.push(capturedPiece);
+  useEffect(() => {
+    if (gameId === undefined) return;
+    let disposed = false;
+    let timer: number;
+    const token = ++version.current;
+    async function sync(id: number) {
+      try {
+        const [snapshot, history] = await Promise.all([getGame(id), getMoveHistory(id)]);
+        if (disposed || token !== version.current) return;
+        const moves = history.sort((a, b) => a.plyNumber - b.plyNumber)
+          .map(move => move.uciMove.toLowerCase());
+        const key = moves.join(" ");
+        // The two reads may straddle a move. Compare placement, turn and
+        // castling rights, allowing different en passant conventions.
+        const position = (fen: string) => fen.split(" ").slice(0, 3).join(" ");
+        if (position(replay(moves).chess.fen()) !== position(snapshot.currentFen)) {
+          throw new Error("The board and move history differ.");
+        }
+        if (lastLine.current !== key) {
+          lastLine.current = key;
+          setLine(moves);
+          setSelectedSquare(null);
+          setPromotion(null);
+          setError("");
+        }
+        onGameUpdated(snapshot);
+        setReady(true);
+        setSyncError("");
+      } catch (cause) {
+        if (disposed || token !== version.current) return;
+        setReady(false);
+        setSyncError((cause instanceof Error ? cause.message : "Sync failed.") + " Retrying…");
+      } finally {
+        if (!disposed && token === version.current) {
+          timer = window.setTimeout(() => void sync(id), 2000);
+        }
       }
-
-      // Update the current captured pieces.
-      setCapturedPieces(updatedCapturedPieces);
-
-      // Save the captured-piece snapshot for Undo.
-      setCapturedPiecesHistory((currentHistory) => [
-        ...currentHistory,
-        updatedCapturedPieces,
-      ]);
-
-      // Get the updated board position.
-      const updatedFen = chess.fen();
-
-      // Update the current board.
-      setFen(updatedFen);
-
-      // Save the board position for Undo.
-      setFenHistory((currentHistory) => [...currentHistory, updatedFen]);
-
-      // Save the move in standard chess notation.
-      setMoveHistory((currentMoves) => [...currentMoves, playedMove.san]);
-
-      // Clear the selected square.
-      setSelectedSquare(null);
-
-      setError("");
-
-      return;
     }
+    void sync(gameId);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [gameId, revision, onGameUpdated]);
 
-    // Allow selection only of the current player's pieces.
-    if (clickedPiece && clickedPiece.color === chess.turn()) {
-      setSelectedSquare(square);
-
-      setError("");
-
-      return;
-    }
-
-    // Clear selection if an invalid square is clicked.
+  async function play(uci: string | null) {
+    if (saving.current || !ready) return;
     setSelectedSquare(null);
+    setPromotion(null);
+    setError("");
+    if (gameId === undefined) {
+      setLine(previous => uci ? [...previous, uci] : previous.slice(0, -1));
+      return;
+    }
+    // Discard any poll that started before this write.
+    saving.current = true;
+    version.current++;
+    setBusy(true);
+    setReady(false);
+    try {
+      if (uci) await submitMove(gameId, playerName, uci);
+      else await undoMove(gameId, playerName);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save change.");
+    } finally {
+      saving.current = false;
+      setBusy(false);
+      setRevision(value => value + 1);
+    }
+  }
 
-    setError("Invalid move. Select a legal piece or destination.");
-  };
+  function handleSquareClick(row: number, col: number) {
+    if (blocked || promotion) return;
+    const square = `${String.fromCharCode(97 + col)}${8 - row}` as Square;
+    const move = legalMoves.find(candidate => candidate.to === square);
+    setError("");
+    if (move) {
+      const uci = move.from + move.to;
+      if (move.promotion) setPromotion(uci);
+      else void play(uci);
+    } else if (chess.get(square)?.color === chess.turn()) {
+      setSelectedSquare(square === selectedSquare ? null : square);
+    } else {
+      setSelectedSquare(null);
+      setError("Select a piece or a highlighted destination.");
+    }
+  }
 
   const currentPlayer = chess.turn() === "w" ? "White" : "Black";
 
@@ -235,7 +219,25 @@ function ChessBoard() {
     gameStatusType = "playing";
   }
 
-  // Convert chess.js pieces into our application piece format.
+  if (game && !ready) {
+    gameStatusTitle = busy ? "Saving…" : "Syncing board…";
+    gameStatusMessage = "Waiting for the server position.";
+    gameStatusType = "playing";
+  } else if (game?.status === "WAITING") {
+    gameStatusTitle = "Waiting for Black";
+    gameStatusMessage = `Share game #${game.id} with your opponent.`;
+  } else if (game?.status === "COMPLETED" && !chess.isGameOver()) {
+    gameStatusTitle = "Game complete";
+    gameStatusMessage = game.gameResult ?? "This game has ended.";
+  } else if (game?.status === "ACTIVE" && gameStatusType === "playing") {
+    gameStatusMessage = shared
+      ? `Shared board · ${playerName}, select a ${currentPlayer.toLowerCase()} piece.`
+      : blocked
+        ? `Playing as ${side ?? "spectator"}. Waiting for ${currentPlayer}. For both sides, use Resume with both names.`
+        : "Your turn.";
+  }
+
+
   const convertPiece = (
     piece: (typeof chessPosition)[number][number],
     row: number,
@@ -259,9 +261,28 @@ function ChessBoard() {
         title={gameStatusTitle}
         message={gameStatusMessage}
         type={gameStatusType}
-        error={error}
+        error={syncError || error}
       />
 
+      <div className="board-controls" style={{justifyContent:"center", marginBottom:12}}>
+        {webGLAvailable ? (
+          <button type="button" onClick={() => setUse3D(value => !value)}>
+            {use3D ? "Switch to 2D" : "Switch to 3D"}
+          </button>
+        ) : <small>WebGL 2 unavailable. Playing in 2D.</small>}
+      </div>
+      {use3D ? (
+        <Suspense fallback={<p>Loading 3D board…</p>}>
+          <Board3D
+            board={chessPosition.map((row,r) => row.map((piece,c) => convertPiece(piece,r,c)))}
+            selected={selectedSquare}
+            targets={legalTargets}
+            captures={legalMoves.filter(move => move.isCapture() || move.isEnPassant()).map(move => move.to)}
+            onSquare={handleSquareClick}
+            blackSide={false}
+          />
+        </Suspense>
+      ) : (
       <div className="chess-board">
         {chessPosition.map((row, rowIndex) =>
           row.map((piece, colIndex) => {
@@ -293,19 +314,30 @@ function ChessBoard() {
           }),
         )}
       </div>
-      {/* Undo button */}
-
-      {/* Board controls */}
+      )}
+      {promotion && (
+        <div className="board-controls" role="group" aria-label="Promote pawn">
+          {(["q", "r", "b", "n"] as const).map(type => (
+            <button key={type} disabled={blocked} onClick={() => void play(promotion + type)}>
+              Promote to {pieceTypeMap[type]}
+            </button>
+          ))}
+          <button onClick={() => setPromotion(null)}>Cancel</button>
+        </div>
+      )}
       <div className="board-controls">
-        <button type="button" onClick={handleRestart}>
-          New Game
-        </button>
-
-        <button
-          type="button"
-          onClick={handleUndo}
-          disabled={fenHistory.length <= 1}
-        >
+        {!game && (
+          <button type="button" onClick={() => {
+            setLine([]);
+            setSelectedSquare(null);
+            setPromotion(null);
+            setError("");
+          }}>
+            New Game
+          </button>
+        )}
+        <button type="button" onClick={() => void play(null)}
+          disabled={!ready || busy || !line.length || (game !== null && !side)}>
           Undo
         </button>
       </div>

@@ -55,12 +55,12 @@ The animal designs should look realistic, recognizable, and appropriate for thei
 
 | Chess piece | 3D character concept                                   | Chess responsibility                 |
 | ----------- | ------------------------------------------------------ | ------------------------------------ |
-| Pawn        | Soldier / small animal character                       | Basic foot soldier                   |
-| Rook        | Strong defensive animal or fortress-inspired character | Defensive piece                      |
+| Pawn        | Monkey                                                 | Basic foot soldier                   |
+| Rook        | Elephant                                               | Defensive piece                      |
 | Knight      | Horse                                                  | L-shaped movement                    |
 | Bishop      | Camel                                                  | Diagonal movement                    |
-| Queen       | Royal animal character                                 | Most versatile movement              |
-| King        | Powerful royal animal character                        | Protect the king and avoid checkmate |
+| Queen       | Tiger                                                  | Most versatile movement              |
+| King        | Lion                                                   | Protect the king and avoid checkmate |
 
 The final character designs will be selected based on visual suitability and consistency across both teams.
 
