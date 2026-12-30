@@ -1,339 +1,250 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import ChessBoard from "./components/ChessBoard";
-import { createGame, getGame, getGames, getHealth, hasSeat, joinGame } from "./services/gameApi";
+import { createGame, finishGame, getGame, getGames, hasSeat, joinGame } from "./services/gameApi";
 import type { GameResponse } from "./services/gameTypes";
+import { localResult, resultLabel, type LocalGame } from "./services/lobby";
 import "./App.css";
 
+const localKey = "chess.localGames";
+const modes = ["One device", "Invite", "Join"] as const;
+type Mode = typeof modes[number];
+
+function ownsGame(id: number) {
+  return hasSeat(id, "WHITE") || hasSeat(id, "BLACK");
+}
+
 function App() {
-  const [status, setStatus] = useState("Connecting...");
-  const [application, setApplication] = useState("");
-
-  const [whitePlayerName, setWhitePlayerName] = useState("");
-  const [blackPlayerName, setBlackPlayerName] = useState("");
-  const [gameId, setGameId] = useState("");
-
+  const [mode, setMode] = useState<Mode>("One device");
+  const [name, setName] = useState("");
+  const [black, setBlack] = useState("");
+  const [id, setId] = useState("");
   const [games, setGames] = useState<GameResponse[]>([]);
-  const [selectedGame, setSelectedGame] = useState<GameResponse | null>(null);
-
-  const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState("");
+  const [online, setOnline] = useState<boolean | null>(null);
+  const [server, setServer] = useState<GameResponse | null>(null);
+  const [locals, setLocals] = useState<LocalGame[]>(() =>
+    JSON.parse(sessionStorage.getItem(localKey) ?? "[]"));
+  const [index, setIndex] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
-  const [currentPlayerName, setCurrentPlayerName] = useState("");
-
-  const [shared, setShared] = useState(false);
-  const activeName =
-    shared && selectedGame
-      ? ((selectedGame.currentTurn === "WHITE"
-          ? selectedGame.whitePlayerName
-          : selectedGame.blackPlayerName) ?? "")
-      : currentPlayerName;
-
-  async function resumeGame() {
-    const id = Number(gameId);
-    if (!Number.isSafeInteger(id) || id <= 0) {
-      setError("Enter a valid Game ID.");
-      return;
-    }
-    setLoading(true);
-    setMessage("");
-    setError("");
-    try {
-      const white = hasSeat(id, "WHITE");
-      const black = hasSeat(id, "BLACK");
-      if (!white && !black) {
-        setError("Resume in the tab where you created or joined this game.");
-        return;
-      }
-      const saved = await getGame(id);
-      setSelectedGame(saved);
-      setCurrentPlayerName(white ? saved.whitePlayerName : saved.blackPlayerName ?? "");
-      setShared(white && black);
-      setMessage(`Game #${saved.id} resumed.`);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unable to resume the game.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function refreshGames() {
-    try {
-      const availableGames = await getGames();
-      setGames(availableGames);
-    } catch (err) {
-      console.error("Unable to load games:", err);
-    }
-  }
+  const local = index === null ? null : locals[index];
+  const playing = !!(local || server);
+  const results = useMemo(() => locals.map(localResult), [locals]);
+  const waiting = server?.status === "WAITING";
+  const shared = server && hasSeat(server.id, "WHITE") && hasSeat(server.id, "BLACK");
+  const seat = server && (shared ? server.currentTurn : hasSeat(server.id, "WHITE") ? "WHITE" : "BLACK");
+  const board = local ?? server;
+  const isLocal = mode === "One device";
+  const joining = mode === "Join";
 
   useEffect(() => {
-    getHealth()
-      .then((data) => {
-        setStatus(data.status);
-        setApplication(data.application);
-      })
-      .catch((err) => {
-        console.error(err);
-        setStatus("Connection failed");
+    window.scrollTo(0, 0);
+    if (playing) return;
+    let disposed = false;
+    let timer: number;
+    async function refresh() {
+      try {
+        const list = await getGames();
+        if (!disposed) {
+          setGames(list);
+          setOnline(true);
+        }
+      } catch {
+        if (!disposed) setOnline(false);
+      } finally {
+        if (!disposed) timer = window.setTimeout(refresh, 10000);
+      }
+    }
+    void refresh();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [playing]);
+
+  function save(next: LocalGame[]) {
+    try {
+      sessionStorage.setItem(localKey, JSON.stringify(next));
+    } catch {
+      setError("Storage is full or unavailable. Keep this page open to keep your moves.");
+    }
+    setLocals(next);
+  }
+
+  function updateLocal(change: Partial<LocalGame>) {
+    save(locals.map((game, i) => i === index ? { ...game, ...change } : game));
+  }
+
+  function leave() {
+    if (server) setGames(previous => [
+      ...previous.filter(game => game.id !== server.id), server,
+    ]);
+    setServer(null);
+    setIndex(null);
+    setError("");
+    setName("");
+    setBlack("");
+    setId("");
+  }
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to open the game.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function start() {
+    const playerName = name.trim();
+    const blackPlayerName = black.trim();
+    setError("");
+    if (!playerName || (isLocal && !blackPlayerName)) return;
+    if (isLocal) {
+      if (playerName.toLowerCase() === blackPlayerName.toLowerCase()) {
+        setError("Choose different names for White and Black.");
+        return;
+      }
+      save([...locals, { whitePlayerName: playerName, blackPlayerName, moves: [] }]);
+      setIndex(locals.length);
+      return;
+    }
+    void run(async () => {
+      if (!joining) {
+        setServer(await createGame(playerName));
+        return;
+      }
+      const number = Number(id);
+      if (!Number.isSafeInteger(number) || number < 1) throw Error("Enter a valid game ID.");
+      if (ownsGame(number)) throw Error("You already have a seat. Open this game from Your games.");
+      setServer(await joinGame(number, playerName));
+    });
+  }
+
+  function finish() {
+    if (local) {
+      if (window.confirm("End this game for both players? You can still review the moves.")) {
+        updateLocal({ ended: true });
+      }
+    } else if (server && seat) {
+      const question = waiting ? "Cancel this invitation?" :
+        "Resign as " + (seat === "WHITE" ? "White" : "Black") + "? Your opponent wins.";
+      if (!window.confirm(question)) return;
+      void run(async () => {
+        const result = await finishGame(server.id, seat, waiting ? "cancel" : "resign");
+        if (waiting) {
+          leave();
+          setGames(previous => previous.filter(game => game.id !== server.id));
+        }
+        else setServer(result);
       });
-
-    void getGames()
-      .then(setGames)
-      .catch((err) => console.error("Unable to load games:", err));
-  }, []);
-
-  async function handleCreateGame() {
-    if (!whitePlayerName.trim()) {
-      setError("Enter the White player's name.");
-      return;
-    }
-
-    setLoading(true);
-    setError("");
-    setMessage("");
-
-    try {
-      const game = await createGame(whitePlayerName.trim());
-
-      setSelectedGame(game);
-      setShared(false);
-      setCurrentPlayerName(game.whitePlayerName);
-      setGameId(String(game.id));
-      setMessage(`Game #${game.id} created successfully.`);
-      await refreshGames();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to create game.");
-    } finally {
-      setLoading(false);
     }
   }
 
-  async function handleJoinGame(id?: number) {
-    const parsedGameId = id ?? Number(gameId);
-
-    if (!Number.isInteger(parsedGameId) || parsedGameId <= 0) {
-      setError("Enter a valid Game ID.");
-      return;
-    }
-
-    if (!blackPlayerName.trim()) {
-      setError("Enter the Black player's name.");
-      return;
-    }
-
-    setLoading(true);
-    setError("");
-    setMessage("");
-
-    try {
-      const game = await joinGame(parsedGameId, blackPlayerName.trim());
-
-      setSelectedGame(game);
-      // Only a tab that already holds White can become shared by joining.
-      setShared(hasSeat(game.id, "WHITE"));
-      setCurrentPlayerName(game.blackPlayerName ?? blackPlayerName.trim());
-      setGameId(String(game.id));
-      setMessage(`Successfully joined game #${game.id}.`);
-      await refreshGames();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to join game.");
-    } finally {
-      setLoading(false);
-    }
+  if (board) {
+    const finished = index === null ? server?.status === "COMPLETED" : !!results[index];
+    return (
+      <main className="game-container match">
+        <header className="match-bar">
+          <button onClick={leave} disabled={busy}>&larr; Lobby</button>
+          <div>
+            <strong>{board.whitePlayerName} (White) {board.blackPlayerName && <>vs {board.blackPlayerName} (Black)</>}</strong>
+            <small>{server ? "Game #" + server.id : "One device"}
+              {server && !shared && (seat === "WHITE" ? " / You are White" : " / You are Black")}
+              {shared && " / Shared board"}
+            </small>
+          </div>
+          {!finished && <button className="danger" disabled={busy} onClick={finish}>
+            {waiting ? "Cancel invite" : local ? "End game" : shared ? "Resign as " + seat : "Resign"}
+          </button>}
+        </header>
+        {error && <p role="alert">{error}</p>}
+        {waiting && <section className="panel">
+          <h2>Waiting for Black</h2>
+          <p>Share game ID <strong>#{server.id}</strong>. Your opponent can select Join and enter this ID on their device.</p>
+          <p>The board opens automatically when they join. Returning to the lobby keeps the invitation open.</p>
+        </section>}
+        <ChessBoard game={server} shared={!!shared} ended={local?.ended}
+          playerName={(seat === "BLACK" ? board.blackPlayerName : board.whitePlayerName) ?? ""}
+          initialMoves={local?.moves} onLocalChange={moves => updateLocal({ moves })}
+          onGameUpdated={setServer} />
+      </main>
+    );
   }
 
-  function switchToLocalGame() {
-    setShared(false);
-    setSelectedGame(null);
-    setCurrentPlayerName("");
-    setMessage("Switched to local chess mode.");
-    setError("");
+  const invitations = games.filter(g => g.status === "WAITING" && !ownsGame(g.id));
+  const rows = [
+    ...locals.map((g, i) => ({
+      ...g, key: "Local #" + (i + 1), result: results[i],
+      detail: (g.moves.length % 2 ? "Black" : "White") + " to move",
+      open: () => { setError(""); setIndex(i); },
+    })).reverse(),
+    ...games.filter(g => ownsGame(g.id) && g.gameResult !== "CANCELLED").map(g => ({
+      ...g, key: "Game #" + g.id, result: g.status === "COMPLETED" ? resultLabel(g.gameResult) : "",
+      detail: g.status === "WAITING" ? "Waiting for Black" :
+        (g.currentTurn === "WHITE" ? "White" : "Black") + " to move",
+      open: () => run(async () => {
+        const saved = await getGame(g.id);
+        if (saved.gameResult === "CANCELLED") throw Error("This invitation was cancelled.");
+        setServer(saved);
+      }),
+    })).reverse(),
+  ];
+  function list(done: boolean) {
+    return rows.filter(row => !!row.result === done).map(row => (
+      <div className="match-row" key={row.key}>
+        <div><strong>{row.whitePlayerName}{row.blackPlayerName && " vs " + row.blackPlayerName}</strong>
+          <small>{row.key} &middot; {row.result || row.detail}</small>
+        </div>
+        <button disabled={busy} onClick={row.open}>{done ? "Review" : row.blackPlayerName ? "Resume" : "Open invite"}</button>
+      </div>
+    ));
   }
+  const current = list(false);
+  const history = list(true);
 
   return (
-    <main className="game-container">
-      <header className="game-header">
-        <div>
-          <h1>ANIMAL CHESS</h1>
-          <p className="subtitle">A new dimension of chess</p>
-        </div>
-
-        <div className="backend-status">
-          <span
-            className={status === "UP" ? "status-online" : "status-offline"}
-          />
-          Backend: {status}
-        </div>
-      </header>
-
-      <section className="lobby-section">
-        <h2>GAME LOBBY</h2>
-
-        <div className="lobby-grid">
-          <div className="lobby-card">
-            <h3>Create a New Game</h3>
-            <p>You will play as White.</p>
-
-            <input
-              type="text"
-              placeholder="White player's name"
-              value={whitePlayerName}
-              onChange={(e) => setWhitePlayerName(e.target.value)}
-            />
-
-            <button onClick={handleCreateGame} disabled={loading}>
-              {loading ? "Please wait..." : "Create Game"}
-            </button>
-          </div>
-
-          <div className="lobby-card">
-            <h3>Join an Existing Game</h3>
-            <p>
-              Join here after creating to play both sides. Join in a separate
-              tab to play Black only.
-            </p>
-
-            <input
-              type="number"
-              placeholder="Game ID"
-              value={gameId}
-              onChange={(e) => setGameId(e.target.value)}
-            />
-
-            <input
-              type="text"
-              placeholder="Black player's name"
-              value={blackPlayerName}
-              onChange={(e) => setBlackPlayerName(e.target.value)}
-            />
-
-            <button onClick={() => handleJoinGame()} disabled={loading}>
-              {loading ? "Please wait..." : "Join Game"}
-            </button>
-          </div>
-        </div>
-
-        <div className="board-controls" style={{ flexWrap: "wrap" }}>
-          <button disabled={loading} onClick={resumeGame}>
-            Resume in this tab
+    <main className="game-container lobby">
+      <header className="game-header"><h1>ANIMAL CHESS</h1></header>
+      <section className="panel">
+        <nav aria-label="Play options">
+          {modes.map(option => <button key={option} aria-pressed={option === mode} disabled={busy}
+            onClick={() => { if (mode !== option) { setMode(option); setError(""); setName(""); } }}>
+            {option}
+          </button>)}
+        </nav>
+        <p>{isLocal ? "Take turns on this device. White moves first." : joining
+          ? "Play as Black. Enter a game ID or select an open invitation."
+          : "Play as White. Anyone with the game ID or access to the lobby can join as Black."}</p>
+        <form onSubmit={event => { event.preventDefault(); start(); }}>
+          <label>{isLocal ? "White" : "Your name"}
+            <input required placeholder={isLocal ? "White player" : "Your name"} value={name}
+              onChange={e => setName(e.target.value)} />
+          </label>
+          {isLocal && <label>Black<input required placeholder="Black player" value={black}
+            onChange={e => setBlack(e.target.value)} /></label>}
+          {joining && <label>Game ID<input required inputMode="numeric" pattern="[0-9]+" value={id}
+            onChange={e => setId(e.target.value)} /></label>}
+          <button className="primary" disabled={busy || !name.trim() || (isLocal && !black.trim()) || (joining && !id)}>
+            {isLocal ? "Start game" : joining ? "Join game" : "Create invite"}
           </button>
-        </div>
-        <p>
-          Enter the game ID in the original tab. Refreshing keeps your seat. Closing the tab can lose access.
-        </p>
-        {message && <p className="lobby-message">{message}</p>}
-        {error && <p className="lobby-error">{error}</p>}
-
-        {selectedGame && (
-          <div className="selected-game">
-            <h3>Selected Game: #{selectedGame.id}</h3>
-            <p>
-              White: <strong>{selectedGame.whitePlayerName}</strong>
-            </p>
-            <p>
-              Black:{" "}
-              <strong>
-                {selectedGame.blackPlayerName || "Waiting for player"}
-              </strong>
-            </p>
-            <p>Status: {selectedGame.status}</p>
-            <p>Turn: {selectedGame.currentTurn}</p>
-            <p className="local-warning">
-              {shared
-                ? "Shared board · Both players on this device"
-                : "Playing as " + currentPlayerName}
-            </p>
-            <button disabled={loading} onClick={switchToLocalGame}>
-              Switch to Local Game
-            </button>
-          </div>
-        )}
-
-        <div className="available-games">
-          <div className="available-games-header">
-            <h3>Available Games</h3>
-            <button
-              className="refresh-button"
-              onClick={refreshGames}
-              disabled={loading}
-            >
-              Refresh
-            </button>
-          </div>
-
-          {games.filter((game) => game.status === "WAITING").length === 0 ? (
-            <p>No games are currently waiting for a player.</p>
-          ) : (
-            games
-              .filter((game) => game.status === "WAITING")
-              .map((game) => (
-                <div className="available-game" key={game.id}>
-                  <span>
-                    Game #{game.id} — White: {game.whitePlayerName}
-                  </span>
-
-                  <button
-                    onClick={() => {
-                      setGameId(String(game.id));
-                      handleJoinGame(game.id);
-                    }}
-                    disabled={loading}
-                  >
-                    Join
-                  </button>
-                </div>
-              ))
-          )}
-        </div>
+        </form>
+        {error && <p role="alert">{error}</p>}
+        {joining && <div className="invites">
+          {!invitations.length && online && <p>No open invitations.</p>}
+          {invitations.map(g => <button key={g.id} aria-pressed={id === String(g.id)}
+            onClick={() => setId(String(g.id))}>#{g.id} &middot; {g.whitePlayerName}</button>)}
+        </div>}
       </section>
-
-      <section className="game-layout">
-        <div className="board-section">
-          <h2>
-            {selectedGame
-              ? `BACKEND GAME — #${selectedGame.id}`
-              : "CLASSIC CHESS — LOCAL BOARD"}
-          </h2>
-
-          <ChessBoard
-            key={
-              selectedGame
-                ? `${selectedGame.id}-${shared ? "shared" : currentPlayerName}`
-                : "local"
-            }
-            game={selectedGame}
-            playerName={activeName}
-            shared={shared}
-            onGameUpdated={setSelectedGame}
-          />
-        </div>
-
-        <aside className="game-sidebar">
-          <h2>GAME INFORMATION</h2>
-
-          <div className="info-card">
-            <p>Current Mode</p>
-            <h3>{selectedGame ? "Backend Game Selected" : "Local Game"}</h3>
-          </div>
-
-          <div className="info-card">
-            <p>Starting pieces</p>
-            <h3>32</h3>
-          </div>
-
-          <div className="info-card">
-            <p>Backend Application</p>
-            <h3>{application || "Waiting..."}</h3>
-          </div>
-
-          <p className="game-message">
-            {selectedGame
-              ? "Moves appear after server confirmation."
-              : "Select a chess piece to begin."}
-          </p>
-        </aside>
+      {online === false && <p role="status">Unable to refresh online games. Retrying automatically. You can still play on one device.</p>}
+      <section className="library">
+        <h2>Your games</h2>
+        <p>Return to the lobby to pause local play or leave an online board. Keep this tab open to resume.</p>
+        {current.length ? current : <p>No games in progress in this tab.</p>}
+        {!!history.length && <details><summary>Finished games ({history.length})</summary>{history}</details>}
       </section>
     </main>
   );

@@ -30,6 +30,32 @@ class ConcurrentJoinTests {
     private com.chess3d.backend.repository.GameRepository games;
 
     @Test
+    void closingAnInviteCannotResignAndResignationIsFinal() {
+        var invite = service.createGame(new CreateGameRequest("Alice"));
+        Long first = invite.game().id();
+        assertThrows(ResponseStatusException.class, () -> service.finishGame(first, null, true));
+        assertEquals("CANCELLED", service.finishGame(first, "Bearer " + invite.token(), true).gameResult());
+        assertThrows(ResponseStatusException.class, () -> service.joinGame(first, "Bob"));
+
+        var host = service.createGame(new CreateGameRequest("Alice"));
+        Long id = host.game().id();
+        String white = "Bearer " + host.token();
+        String black = "Bearer " + service.joinGame(id, "Bob").token();
+        assertThrows(ResponseStatusException.class, () -> service.finishGame(id, white, true));
+        assertThrows(ResponseStatusException.class, () -> service.finishGame(id, null, false));
+        var move = service.makeMove(id, white, "e2e4");
+        var request = new UndoMoveRequest(REQUEST, move.id(), null);
+        service.undoLastMove(id, white, request);
+        service.finishGame(id, black, false);
+        var result = service.syncGame(id, null).game();
+        assertEquals("COMPLETED", result.status());
+        assertEquals("BLACK_RESIGNED", result.gameResult());
+        assertNull(result.undoRequestedBy());
+        assertThrows(ResponseStatusException.class, () -> service.undoLastMove(id, white, request));
+        assertThrows(ResponseStatusException.class, () -> service.makeMove(id, black, "e7e5"));
+    }
+
+    @Test
     void syncRecoversLegacyFenAndResetsReplacedCursor() {
         var creator = service.createGame(new CreateGameRequest("Alice"));
         Long id = creator.game().id();

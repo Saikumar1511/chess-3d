@@ -241,7 +241,7 @@ export default function Board3D({board, selected, targets, captures, onSquare, b
   const finish = () => setScene(current => current === scene ? {...current,playing:false} : current);
   return (
     <>
-      <div style={{width:"min(92vw, 640px)",aspectRatio:"1",touchAction:"none", borderRadius:16, overflow:"hidden", background:"#101513"}}>
+      <div className="board-3d" style={{width:"min(92vw, 640px)",aspectRatio:"1",touchAction:"none", borderRadius:16, overflow:"hidden", background:"#101513"}}>
         <Canvas key={reset} shadows="percentage" frameloop="demand" dpr={[1,1.6]}
           camera={{position:[0,13.8,blackSide ? -9 : 9],fov:38,near:.1,far:60}}
           gl={{antialias:true,alpha:true}}>
