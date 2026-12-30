@@ -1,3 +1,4 @@
+import { resultLabel } from "../services/lobby";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Chess } from "chess.js";
 import { expectedPosition, matchesPosition } from "../services/position";
@@ -36,6 +37,9 @@ interface ChessBoardProps {
   game: GameResponse | null;
   playerName: string;
   shared?: boolean;
+  ended?: boolean;
+  initialMoves?: string[];
+  onLocalChange?: (moves: string[]) => void;
   onGameUpdated: (game: GameResponse) => void;
 }
 
@@ -61,10 +65,10 @@ function replay(line: string[]) {
   return { chess, capturedPieces, moveHistory };
 }
 
-function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBoardProps) {
+function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onLocalChange, onGameUpdated }: ChessBoardProps) {
   const [use3D, setUse3D] = useState(supports3D);
   const gameId = game?.id;
-  const [line, setLine] = useState<string[]>([]);
+  const [line, setLine] = useState<string[]>(initialMoves ?? []);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [promotion, setPromotion] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -89,7 +93,7 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
   const legalTargets = legalMoves.map(move => move.to);
   const side = game?.whitePlayerName === playerName ? "WHITE"
     : game?.blackPlayerName === playerName ? "BLACK" : null;
-  const isGameOver = game ? game.status === "COMPLETED" : chess.isGameOver();
+  const isGameOver = game ? game.status === "COMPLETED" : ended || chess.isGameOver();
   const blocked = busy || !ready || isGameOver ||
     (game !== null && (game.status !== "ACTIVE" || side !== game.currentTurn));
 
@@ -151,13 +155,20 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
     };
   }, [gameId, revision, onGameUpdated]);
 
+  // Keep polling while White waits, without displaying a playable board.
+  if (game && (game.status === "WAITING" || !game.whitePlayerName?.trim() || !game.blackPlayerName?.trim())) {
+    return syncError ? <p role="alert">{syncError}</p> : null;
+  }
+
   async function play(uci: string | null, action: UndoAction = "REQUEST") {
     if (saving.current || !ready) return;
     setSelectedSquare(null);
     setPromotion(null);
     setError("");
     if (gameId === undefined) {
-      setLine(previous => uci ? [...previous, uci] : previous.slice(0, -1));
+      const next = uci ? [...line, uci] : line.slice(0, -1);
+      setLine(next);
+      onLocalChange?.(next);
       return;
     }
     if (!side) return;
@@ -247,7 +258,10 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
     gameStatusType = "playing";
   }
 
-  if (game && !ready) {
+  if (ended) {
+    gameStatusTitle = "Game ended";
+    gameStatusMessage = "You can review the final position and moves.";
+  } else if (game && !ready) {
     gameStatusTitle = busy ? "Saving…" : "Syncing board…";
     gameStatusMessage = "Waiting for the server position.";
     gameStatusType = "playing";
@@ -256,12 +270,12 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
     gameStatusMessage = `Share game #${game.id} with your opponent.`;
   } else if (game?.status === "COMPLETED" && !chess.isGameOver()) {
     gameStatusTitle = "Game complete";
-    gameStatusMessage = game.gameResult ?? "This game has ended.";
+    gameStatusMessage = resultLabel(game.gameResult);
   } else if (game?.status === "ACTIVE" && gameStatusType === "playing") {
     gameStatusMessage = shared
       ? `Shared board · ${playerName}, select a ${currentPlayer.toLowerCase()} piece.`
       : blocked
-        ? `Playing as ${side ?? "spectator"}. Waiting for ${currentPlayer}. For both sides, use Resume with both names.`
+        ? `Playing as ${side ?? "spectator"}. Waiting for ${currentPlayer}.`
         : "Your turn.";
   }
 
@@ -353,17 +367,8 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
           <button onClick={() => setPromotion(null)}>Cancel</button>
         </div>
       )}
+      {!ended && !game?.gameResult?.endsWith("_RESIGNED") && (
       <div className="board-controls">
-        {!game && (
-          <button type="button" onClick={() => {
-            setLine([]);
-            setSelectedSquare(null);
-            setPromotion(null);
-            setError("");
-          }}>
-            New Game
-          </button>
-        )}
         {game?.undoRequestedBy ? (
           game.undoRequestedBy === side ? (
             <>
@@ -389,6 +394,8 @@ function ChessBoard({ game, playerName, shared = false, onGameUpdated }: ChessBo
           </button>
         )}
       </div>
+
+      )}
 
       {/* Captured pieces */}
       <div className="captured-pieces">

@@ -112,3 +112,10 @@ export function undoMove(
     headers: playerHeaders(gameId, seat),
   });
 }
+
+export function finishGame(id: number, seat: Seat, action: "cancel" | "resign") {
+  return apiRequest<GameResponse>(`/games/${id}/${action}`, {
+    method: "POST",
+    headers: playerHeaders(id, seat),
+  });
+}

@@ -321,6 +321,21 @@ public class GameService {
     }
 
     @Transactional
+    public GameResponse finishGame(Long id, String authorization, boolean cancelInvite) {
+        Game game = gameRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Game not found"));
+        String player = requirePlayer(game, authorization);
+        String expected = cancelInvite ? "WAITING" : "ACTIVE";
+        if (!expected.equals(game.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The game status has changed");
+        }
+        game.clearUndo();
+        game.setStatus("COMPLETED");
+        game.setGameResult(cancelInvite ? "CANCELLED" : player + "_RESIGNED");
+        return toResponse(game);
+    }
+
+    @Transactional
     public GameResponse undoLastMove(Long gameId, String authorization, UndoMoveRequest request) {
 
         // Lock the game so another move cannot be saved during undo.
@@ -329,6 +344,11 @@ public class GameService {
                         HttpStatus.NOT_FOUND, "Game not found"));
 
         String player = requirePlayer(game, authorization);
+
+        if ("CANCELLED".equals(game.getGameResult()) ||
+                (game.getGameResult() != null && game.getGameResult().endsWith("_RESIGNED"))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This game has ended");
+        }
 
         // Retrieve all moves in chronological order.
         List<GameMove> moves = gameMoveRepository.findByGameIdOrderByPlyNumberAsc(gameId);

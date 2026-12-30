@@ -97,6 +97,18 @@ public class GameController {
         return ResponseEntity.ok(moves);
     }
 
+    @PostMapping("/{id}/cancel")
+    public GameResponse cancelInvite(@PathVariable Long id,
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        return gameService.finishGame(id, authorization, true);
+    }
+
+    @PostMapping("/{id}/resign")
+    public GameResponse resign(@PathVariable Long id,
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        return gameService.finishGame(id, authorization, false);
+    }
+
     @PostMapping("/{id}/undo")
     public ResponseEntity<GameResponse> undoLastMove(
             @PathVariable Long id,
