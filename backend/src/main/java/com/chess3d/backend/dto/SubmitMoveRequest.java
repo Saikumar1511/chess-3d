@@ -5,7 +5,8 @@ import jakarta.validation.constraints.Pattern;
 
 public record SubmitMoveRequest(
 
-        @NotBlank(message = "Move is required") @Pattern(regexp = "^[a-hA-H][1-8][a-hA-H][1-8][qQrRbBnN]?$", message = "Invalid UCI move format. Example: e2e4") String uciMove
+        @NotBlank(message = "Move is required") @Pattern(regexp = "^[a-hA-H][1-8][a-hA-H][1-8][qQrRbBnN]?$", message = "Invalid UCI move format. Example: e2e4") String uciMove,
+        @jakarta.validation.constraints.NotNull Long expectedRevision
 
 ) {
 }

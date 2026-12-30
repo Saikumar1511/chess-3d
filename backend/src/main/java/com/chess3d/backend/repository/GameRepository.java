@@ -13,6 +13,11 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface GameRepository extends JpaRepository<Game, Long> {
+    @org.springframework.data.jpa.repository.Modifying
+    @Query("UPDATE Game g SET g.status = 'COMPLETED', g.gameResult = 'EXPIRED' " +
+            "WHERE g.status = 'WAITING' AND g.createdAt <= :cutoff")
+    int expireInvitations(@Param("cutoff") java.time.LocalDateTime cutoff);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT g FROM Game g WHERE g.id = :id")
     Optional<Game> findByIdForUpdate(@Param("id") Long id);

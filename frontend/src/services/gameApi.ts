@@ -12,6 +12,7 @@ async function apiRequest<T>(
   options: RequestInit = {},
 ): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    signal: AbortSignal.timeout(10000),
     ...options,
     headers: {
       ...(options.body ? { "Content-Type": "application/json" } : {}),
@@ -43,22 +44,49 @@ function seatKey(id: number, seat: Seat) {
   return `chess.player.${id}.${seat}`;
 }
 
+function playerToken(id: number, seat: Seat) {
+  const key = seatKey(id, seat);
+  try {
+    const token = localStorage.getItem(key);
+    if (token) return token;
+    const legacy = sessionStorage.getItem(key);
+    if (legacy) {
+      try {
+        localStorage.setItem(key, legacy);
+        sessionStorage.removeItem(key);
+      } catch {
+        // Keep using the original session when storage is full.
+      }
+    }
+    return legacy;
+  } catch {
+    return null;
+  }
+}
+
 export function hasSeat(id: number, seat: Seat) {
-  return Boolean(sessionStorage.getItem(seatKey(id, seat)));
+  return Boolean(playerToken(id, seat));
 }
 
 async function claimSeat(endpoint: string, seat: Seat, body: string) {
+  // Check persistence before claiming a seat whose token is issued only once.
+  try {
+    localStorage.setItem("chess.storageCheck", "0".repeat(128));
+    localStorage.removeItem("chess.storageCheck");
+  } catch {
+    throw new Error("Allow site storage to create or join an online game.");
+  }
   const { game, token } = await apiRequest<PlayerSession>(endpoint, {
     method: "POST",
     body,
   });
-  sessionStorage.setItem(seatKey(game.id, seat), token);
+  localStorage.setItem(seatKey(game.id, seat), token);
   return game;
 }
 
 function playerHeaders(id: number, seat: Seat) {
-  const token = sessionStorage.getItem(seatKey(id, seat));
-  if (!token) throw new Error("This tab has no player token for that seat.");
+  const token = playerToken(id, seat);
+  if (!token) throw new Error("This browser has no player token for that seat.");
   return { Authorization: `Bearer ${token}` };
 }
 
@@ -87,11 +115,12 @@ export function submitMove(
   gameId: number,
   seat: Seat,
   uciMove: string,
+  expectedRevision: number,
 ) {
   return apiRequest<ChessMoveResponse>(`/games/${gameId}/moves`, {
     method: "POST",
     headers: playerHeaders(gameId, seat),
-    body: JSON.stringify({ uciMove }),
+    body: JSON.stringify({ uciMove, expectedRevision }),
   });
 }
 

@@ -27,6 +27,13 @@ public class Game {
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
+    // Older games start at revision zero when the column is added.
+    @Column(name = "board_revision")
+    private Long boardRevision;
+
+    public long getBoardRevision() { return boardRevision == null ? 0 : boardRevision; }
+    public void advanceRevision() { boardRevision = getBoardRevision() + 1; }
+
     @Column(name = "current_fen", length = 100)
     private String currentFen;
 

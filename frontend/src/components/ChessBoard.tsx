@@ -99,6 +99,15 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
 
   useEffect(() => {
     if (gameId === undefined) return;
+    const reconnect = () => {
+      if (!saving.current) setRevision(value => value + 1);
+    };
+    const disconnected = () => {
+      setReady(false);
+      setSyncError("Connection lost. Reconnecting automatically...");
+    };
+    window.addEventListener("online", reconnect);
+    window.addEventListener("offline", disconnected);
     let disposed = false;
     let timer: number;
     const token = ++version.current;
@@ -141,7 +150,7 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
       } catch (cause) {
         if (disposed || token !== version.current) return;
         setReady(false);
-        setSyncError((cause instanceof Error ? cause.message : "Sync failed.") + " Retrying…");
+        setSyncError(cause instanceof TypeError || cause instanceof DOMException ? "Connection lost. Reconnecting automatically..." : (cause instanceof Error ? cause.message : "Sync failed.") + " Retrying…");
       } finally {
         if (!disposed && token === version.current) {
           timer = window.setTimeout(() => void sync(id), 2000);
@@ -150,6 +159,8 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
     }
     void sync(gameId);
     return () => {
+      window.removeEventListener("online", reconnect);
+      window.removeEventListener("offline", disconnected);
       disposed = true;
       window.clearTimeout(timer);
     };
@@ -178,7 +189,7 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
     setBusy(true);
     setReady(false);
     try {
-      if (uci) await submitMove(gameId, side, uci);
+      if (uci && game) await submitMove(gameId, side, uci, game.boardRevision);
       else if (game && lastMoveId !== null) {
         const result = await undoMove(gameId, side, action, lastMoveId, game.undoRequestId);
         // Shared boards hold both seat credentials. The server still checks each one.
@@ -188,7 +199,11 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
         }
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save change.");
+      if (cause instanceof TypeError || cause instanceof DOMException) {
+        setSyncError("Connection interrupted. Checking the last move...");
+      } else {
+        setError(cause instanceof Error ? cause.message : "Could not save change.");
+      }
     } finally {
       saving.current = false;
       setBusy(false);

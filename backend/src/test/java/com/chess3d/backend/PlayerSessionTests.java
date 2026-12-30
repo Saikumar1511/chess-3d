@@ -52,7 +52,7 @@ class PlayerSessionTests {
         when(games.findByIdForUpdate(1L)).thenReturn(original);
         for (String header : new String[]{null, "Alice", "Bearer Bob", other}) {
             assertEquals(401, assertThrows(ResponseStatusException.class,
-                    () -> service.makeMove(1L, header, "e2e4")).getStatusCode().value());
+                    () -> service.makeMove(1L, header, "e2e4", revision())).getStatusCode().value());
             assertEquals(401, assertThrows(ResponseStatusException.class,
                     () -> service.undoLastMove(1L, header, new UndoMoveRequest(REQUEST, 1L, null))).getStatusCode().value());
         }
@@ -63,9 +63,9 @@ class PlayerSessionTests {
     void bindsTokensToSeatsAndAllowsAuthenticatedUndo() {
         assertNotEquals(white, black);
         assertEquals(409, assertThrows(ResponseStatusException.class,
-                () -> service.makeMove(1L, black, "e2e4")).getStatusCode().value());
-        service.makeMove(1L, white, "e2e4");
-        service.makeMove(1L, black, "e7e5");
+                () -> service.makeMove(1L, black, "e2e4", revision())).getStatusCode().value());
+        service.makeMove(1L, white, "e2e4", revision());
+        service.makeMove(1L, black, "e7e5", revision());
         approvedUndo();
         verify(moves).delete(any(GameMove.class));
     }
@@ -76,9 +76,13 @@ class PlayerSessionTests {
         service.undoLastMove(1L, black, new UndoMoveRequest(ACCEPT, id, pending.undoRequestId()));
     }
 
+    private long revision() {
+        return games.findByIdForUpdate(1L).orElseThrow().getBoardRevision();
+    }
+
     private void play(String... line) {
         for (String move : line) {
-            service.makeMove(1L, history.size() % 2 == 0 ? white : black, move);
+            service.makeMove(1L, history.size() % 2 == 0 ? white : black, move, revision());
         }
     }
 
