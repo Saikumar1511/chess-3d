@@ -9,6 +9,9 @@ export interface Motion {
   lift: number;
   duration: number;
   defeated?: boolean;
+  attack?: boolean;
+  pushX?: number;
+  pushZ?: number;
 }
 
 interface Props {
@@ -44,13 +47,23 @@ export default function AnimatedPiece({ motion, children, onFinish }: Props) {
     start.current ??= now;
     const t = Math.min(1, (now - start.current) / motion.duration);
     if (motion.defeated) {
-      const fall = smooth((t - .36) / .38);
-      node.rotation.z = -fall * 1.15;
-      node.scale.setScalar(1 - fall);
-      node.position.y = .1 * Math.sin(Math.PI * fall);
+      const fall = smooth((t - .49) / .48);
+      const recoil = Math.sin(fall * Math.PI * .8);
+      const x = motion.pushX ?? 0, z = motion.pushZ ?? 0;
+      node.position.set(.32 * recoil * x, .18 * recoil, .32 * recoil * z);
+      node.rotation.set(z * fall * .95, 0, -x * fall * .95);
+      node.scale.setScalar(1 - smooth((t - .68) / .29));
     } else {
-      const remaining = 1 - smooth(t);
-      node.position.set(motion.dx * remaining, motion.lift * 4 * t * (1 - t), motion.dz * remaining);
+      const distance = Math.hypot(motion.dx, motion.dz);
+      const stop = Math.min(.52 / distance, .48);
+      const remaining = motion.attack
+        ? (t < .54 ? 1 - (1 - stop) * smooth(t / .54) : stop * (1 - smooth((t - .54) / .4)))
+        : 1 - smooth(t / .93);
+      const flight = Math.min(1, Math.max(0, (t - .07) / .79));
+      const lift = motion.lift * 4 * flight * (1 - flight);
+      const lean = .09 * Math.sin(2 * Math.PI * t) + (motion.attack ? .12 * Math.exp(-((t - .54) ** 2) * 110) : 0);
+      node.rotation.set(-motion.dz / distance * lean, 0, motion.dx / distance * lean);
+      node.position.set(motion.dx * remaining, lift, motion.dz * remaining);
     }
     if (t < 1) invalidate();
     else {

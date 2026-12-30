@@ -1,12 +1,14 @@
-import { useAnimalAudio, type Animal } from "./AnimalAudio";
-import { useRef, useMemo, useState } from "react";
+import type { useAnimalAudio, Animal } from "./AnimalAudio";
+import type { Theme } from "./boardThemes";
+import { useLayoutEffect, useRef, useMemo, useState } from "react";
 import { Chess, type Square } from "chess.js";
 import AnimalPiece, { IdleFrames } from "./AnimalPiece";
 import AnimatedPiece, { type Motion } from "./AnimatedPiece";
-import { Canvas, useFrame } from "@react-three/fiber";
+import type { OrbitControls as Orbit } from "three-stdlib";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import BoardEnvironment from "./BoardEnvironment";
 import { OrbitControls } from "@react-three/drei";
-import { type Mesh, type MeshBasicMaterial, Shape, Vector2 } from "three";
+import { type Mesh, type MeshBasicMaterial, Shape, Vector2, Vector3 } from "three";
 import type { ChessBoardState, ChessPiece } from "../features/chess/chessTypes";
 
 interface Props {
@@ -17,6 +19,10 @@ interface Props {
   captures: string[];
   onSquare: (row: number, col: number) => void;
   blackSide: boolean;
+  theme: Theme;
+  mate: boolean;
+  reviewing: boolean;
+  player: ReturnType<typeof useAnimalAudio>["player"];
 }
 
 const heights = { pawn: .48, knight: .28, rook: .63, bishop: .69, queen: .79, king: .87 };
@@ -156,14 +162,14 @@ function detectMove(before: ChessBoardState, after: ChessBoardState): Transition
       : tiger && match.captured ? .48 : lion && match.captured ? .16
       : moving.type === "pawn" && dx ? .18 : .01;
     const motions: Record<string,Motion> = {
-      [to]: { dx, dz, lift, duration },
+      [to]: { dx, dz, lift, duration, attack: !!match.captured },
     };
     if (castle) {
       const rookTo = (b>a ? "f":"d") + from[1];
       motions[rookTo] = {dx: b>a ? 2 : -3, dz: 0, lift: .01, duration};
     }
     const captured = match.isEnPassant() ? b + (white ? 8 : -8) : b;
-    const victim = old[captured] ? {square: squareAt(captured), piece: old[captured]!, motion: {dx:0,dz:0,lift:0,defeated:true,duration}} : undefined;
+    const victim = old[captured] ? {square: squareAt(captured), piece: old[captured]!, motion: {dx:0,dz:0,lift:0,defeated:true,pushX:-dx/distance,pushZ:-dz/distance,duration}} : undefined;
     return { from, to, moving, motions, victim };
   }
   return null;
@@ -221,33 +227,88 @@ function MoveSound({ move, player }: {
   return null;
 }
 
-export default function Board3D({board, recentSquares, selected, targets, captures, onSquare, blackSide}: Props) {
+// Frame the checked king, then return to the player's exact orbit and zoom.
+function enableOrbit(orbit: Orbit, enabled: boolean) {
+  orbit.enabled = enabled;
+}
+
+function MateFocus({ square }: { square: Square }) {
+  const camera = useThree(state => state.camera);
+  const controls = useThree(state => state.controls) as Orbit | null;
+  const invalidate = useThree(state => state.invalidate);
+  const shot = useRef<{ position: Vector3; target: Vector3; started: number; enabled: boolean } | null>(null);
+  const focus = useMemo(() => new Vector3("abcdefgh".indexOf(square[0]) - 3.5, .35, 4.5 - Number(square[1])), [square]);
+  const halo = useRef<Mesh>(null);
+  useLayoutEffect(() => {
+    if (!controls) return;
+    const saved = { position: camera.position.clone(), target: controls.target.clone(),
+      started: performance.now(), enabled: controls.enabled };
+    shot.current = saved;
+    enableOrbit(controls, false);
+    invalidate();
+    return () => {
+      if (shot.current) {
+        camera.position.copy(saved.position);
+        controls.target.copy(saved.target);
+        enableOrbit(controls, saved.enabled);
+        controls.update();
+        shot.current = null;
+      }
+    };
+  }, [camera, controls, invalidate]);
+  useFrame(() => {
+    const saved = shot.current;
+    if (!saved || !controls) return;
+    const t = Math.min(1, (performance.now() - saved.started) / 2600);
+    const blend = Math.sin(Math.PI * t) ** 2;
+    controls.target.lerpVectors(saved.target, focus, .94 * blend);
+    camera.position.copy(saved.position).sub(saved.target)
+      .applyAxisAngle(camera.up, .24 * blend)
+      .multiplyScalar(1 - .43 * blend).add(controls.target);
+    controls.update();
+    if (halo.current) halo.current.scale.setScalar(blend * (.64 + .08 * Math.sin(16 * t)));
+    if (t < 1) invalidate();
+    else {
+      enableOrbit(controls, saved.enabled);
+      shot.current = null;
+    }
+  });
+  return <mesh ref={halo} scale={0} rotation-x={-Math.PI / 2} position={[focus.x, .035, focus.z]}>
+    <ringGeometry args={[.9, 1, 64]} />
+    <meshBasicMaterial color="#ffdc87" transparent opacity={.9} depthWrite={false} />
+  </mesh>;
+}
+
+export default function Board3D({board, recentSquares, selected, targets, captures, onSquare, blackSide, theme, mate, reviewing, player}: Props) {
   const [reset, setReset] = useState(0);
-  const {player, muted, setMuted, volume, setVolume} = useAnimalAudio();
+  const [mobile] = useState(() => matchMedia("(pointer: coarse), (max-width: 700px)").matches);
+  const [rotate, setRotate] = useState(!mobile);
 
   const fen = placement(board);
   const check = useMemo(() => checkedKing(fen), [fen]);
   const [scene, setScene] = useState<{
     fen: string; board: ChessBoardState; previous: string | null;
-    move: Transition | null; playing: boolean;
-  }>({fen,board,previous:null,move:null,playing:false});
+    move: Transition | null; playing: boolean; reviewing: boolean;
+  }>({fen,board,previous:null,move:null,playing:false,reviewing});
 
   // Reconcile before painting, so a piece never flashes at its destination.
   if (scene.fen !== fen) {
-    const move = scene.previous === fen ? null : detectMove(scene.board, board);
-    setScene({fen,board,previous:move ? scene.fen : null,move,
+    const move = reviewing || scene.reviewing || scene.previous === fen ? null : detectMove(scene.board, board);
+    setScene({fen,board,reviewing,previous:move ? scene.fen : null,move,
       playing: Boolean(move) && !window.matchMedia("(prefers-reduced-motion: reduce)").matches});
   }
   const {move, playing} = scene;
   const finish = () => setScene(current => current === scene ? {...current,playing:false} : current);
   return (
     <>
-      <div className="board-3d" style={{width:"min(92vw, 640px)",aspectRatio:"1",touchAction:"none", borderRadius:16, overflow:"hidden", background:"#101513"}}>
-        <Canvas key={reset} shadows="percentage" frameloop="demand" dpr={[1,1.6]}
+      <div className={rotate ? "board-3d" : "board-3d touch-locked"} style={{width:"min(92vw, 640px)",aspectRatio:"1",touchAction:rotate ? "none" : "pan-y", borderRadius:16, overflow:"hidden", background:"#101513"}}>
+        <Canvas key={reset} shadows="percentage" frameloop="demand" dpr={mobile ? [1,1.2] : [1,1.6]}
           camera={{position:[0,13.8,blackSide ? -9 : 9],fov:38,near:.1,far:60}}
-          gl={{antialias:true,alpha:true}}>
-          <BoardEnvironment />
-          <IdleFrames />
+          gl={{antialias:!mobile,alpha:false}}>
+          <BoardEnvironment theme={theme} black={blackSide} mobile={mobile} />
+          <IdleFrames mobile={mobile} />
+          {mate && check && move && !playing && !reviewing && !matchMedia("(prefers-reduced-motion: reduce)").matches &&
+            <MateFocus square={check} />}
           <MoveSound move={move} player={player} />
           {board.map((rank,r) => rank.map((piece,c) => {
             const square = "abcdefgh"[c]+(8-r);
@@ -276,12 +337,12 @@ export default function Board3D({board, recentSquares, selected, targets, captur
                     <meshBasicMaterial color={capture ? "#ffebba" : (r+c)%2 ? "#fff5ce" : "#143b37"} />
                   </mesh>
                 )}
-                {victim && move && ["bishop", "queen", "king"].includes(move.moving.type) && (
+                {victim && move && (
                   <CaptureImpact duration={victim.motion.duration} />
                 )}
                 {victim && move && (
                   <AnimatedPiece motion={victim.motion}>
-                    <Figure piece={victim.piece} motion={victim.piece.type !== "knight" ? victim.motion : undefined} />
+                    <Figure piece={victim.piece} motion={victim.motion} />
                   </AnimatedPiece>
                 )}
                 {piece && motion && move ? (
@@ -292,30 +353,14 @@ export default function Board3D({board, recentSquares, selected, targets, captur
               </group>
             );
           }))}
-          <OrbitControls makeDefault enablePan={false} enableDamping={false}
+          <OrbitControls enabled={rotate} makeDefault enablePan={false} enableDamping={false}
             minDistance={9} maxDistance={22} minPolarAngle={.08} maxPolarAngle={1.22} />
         </Canvas>
       </div>
       <div className="board-controls" style={{alignItems:"center",justifyContent:"center"}}>
         <button type="button" disabled={playing} onClick={() => setReset(n => n+1)}>Reset view</button>
-        <small>Drag to rotate · Scroll or pinch to zoom</small>
-      </div>
-      <div className="board-controls" style={{alignItems:"center", justifyContent:"center",flexWrap:"wrap"}}>
-        <button type="button" aria-pressed={muted} onClick={() => {
-          if (volume === 0) setVolume(.65);
-          setMuted(!muted && volume > 0);
-        }}>{muted || volume === 0 ? "Unmute" : "Mute"}</button>
-        <label style={{display:"flex",alignItems:"center",gap:10}}>
-          Animal sounds
-          <input type="range" min="0" max="100" aria-label="Animal sound volume"
-            style={{accentColor:"#d9af69",width:"min(30vw,145px)"}}
-            value={Math.round(volume * 100)} onChange={event => {
-              const value = Number(event.currentTarget.value) / 100;
-              setVolume(value);
-              setMuted(value === 0);
-            }} />
-          <span style={{minWidth:48}}>{muted ? "Off" : Math.round(volume * 100) + "%"}</span>
-        </label>
+        {mobile && <button aria-pressed={rotate} onClick={() => setRotate(!rotate)}>{rotate ? "Lock view" : "Adjust view"}</button>}
+        {rotate && <small>Drag to rotate · Scroll or pinch to zoom</small>}
       </div>
     </>
   );
