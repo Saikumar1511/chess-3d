@@ -16,6 +16,9 @@ export interface GameResponse {
   rematchId: number | null;
   swapped: boolean;
   privateGame: boolean;
+  accountSeat: "WHITE" | "BLACK" | null;
+  rated: boolean;
+  ratingChange: number | null;
   matchmaking: boolean;
   undoRequestedBy: "WHITE" | "BLACK" | null;
   undoRequestId: string | null;

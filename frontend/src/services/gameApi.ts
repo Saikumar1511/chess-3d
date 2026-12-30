@@ -7,14 +7,16 @@ export function getHealth() {
 }
 
 // Common function for communicating with Spring Boot.
-async function apiRequest<T>(
+export async function apiRequest<T>(
   endpoint: string,
   options: RequestInit = {},
 ): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    credentials: "include",
     signal: AbortSignal.timeout(10000),
     ...options,
     headers: {
+      "X-Chess-Client": "1",
       ...(options.body ? { "Content-Type": "application/json" } : {}),
       ...options.headers,
     },
@@ -31,6 +33,11 @@ async function apiRequest<T>(
       // Keep the default HTTP error message.
     }
 
+    if (endpoint.startsWith("/account")) {
+      if (response.status === 401) message = "Sign in again or check your username and password.";
+      if (response.status === 409) message = "That username is already taken.";
+      if (response.status === 429) message = "Too many attempts. Try again in a minute.";
+    }
     throw new Error(message);
   }
 
@@ -81,14 +88,14 @@ async function claimSeat(endpoint: string, seat: Seat | "MATCH", body: string, h
     body, headers,
   });
   const color = seat === "MATCH" ? (game.matchmaking ? "WHITE" : "BLACK") : seat;
-  localStorage.setItem(seatKey(game.id, color), token);
+  if (token && !game.accountSeat) localStorage.setItem(seatKey(game.id, color), token);
   if (inviteCode) localStorage.setItem("chess.invite." + game.id, inviteCode);
   return game;
 }
 
-function playerHeaders(id: number, seat: Seat) {
+function playerHeaders(id: number, seat: Seat): HeadersInit {
   const token = playerToken(id, seat);
-  if (!token) throw new Error("This browser has no player token for that seat.");
+  if (!token) return {};
   return { Authorization: `Bearer ${token}` };
 }
 

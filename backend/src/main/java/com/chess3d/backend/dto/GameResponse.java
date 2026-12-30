@@ -23,5 +23,6 @@ public record GameResponse(
                 Long rematchId,
                 boolean swapped,
                 boolean privateGame,
-                boolean matchmaking) {
+                boolean matchmaking,
+                String accountSeat, boolean rated, Integer ratingChange) {
 }

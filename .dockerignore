@@ -1,0 +1,13 @@
+.git
+**/.git
+**/node_modules
+**/target
+**/dist
+**/.env*
+**/chess-local.properties
+**/*.log
+**/*.pem
+**/*.key
+.vscode
+**/*.sql
+**/*.sql.gz

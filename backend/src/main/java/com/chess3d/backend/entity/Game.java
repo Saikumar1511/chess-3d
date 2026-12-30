@@ -79,6 +79,22 @@ public class Game {
     public String getQueueKey() { return queueKey; }
     public void setQueueKey(String value) { queueKey = value; }
 
+    private String whiteAccount;
+    private String blackAccount;
+    private Integer ratingChange;
+    public String getWhiteAccount() { return whiteAccount; }
+    public String getBlackAccount() { return blackAccount; }
+    public void setWhiteAccount(String name) { whiteAccount = name; }
+    public void setBlackAccount(String name) { blackAccount = name; }
+    public Integer getRatingChange() { return ratingChange; }
+    public void setRatingChange(int value) { ratingChange = value; }
+    public String seatOf(String name) {
+        if (name == null) return null;
+        if (name.equals(whiteAccount)) return "WHITE";
+        if (name.equals(blackAccount)) return "BLACK";
+        return null;
+    }
+
     private Integer minutes;
     private Long whiteMs;
     private Long blackMs;

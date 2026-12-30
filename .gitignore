@@ -58,3 +58,6 @@ chess-local.properties
 # Operating system
 .DS_Store
 Thumbs.db
+.env.production
+*.sql.gz
+chess-backup*.sql

@@ -2,6 +2,18 @@
 
 **A modern chess application that transforms traditional 2D chess into an interactive 3D animal-themed battlefield, featuring realistic 3D characters, animations, sound effects, and multiplayer gameplay.**
 
+## Accounts and game history
+
+Choose **Sign in** in the lobby, then **Create account**. Usernames use 3 to 24 letters, digits or underscores and are saved in lowercase. Passwords must contain 12 to 128 characters. Select your username to edit your bio or sign out. There is no email or password recovery service in this release.
+
+Online seats belong to the account signed in when the player creates or joins the game. Sign in on another device to resume or review from **Your games**. Guest seats stay in the original browser. A matching display name alone never claims a previous seat. The original browser holds the private invitation link while waiting for the second player.
+
+Games between two signed-in players count toward wins, losses, draws and Elo. Players start at 1200 with K=32. The server records the result once, including resignations, agreed draws and timeouts. Rematches are separate games. Finished local and computer games started while signed in are archived for review after syncing. Unfinished local games remain in the browser and local results never affect Elo.
+
+## Production deployment
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for the production Docker Compose stack, setup checks, upgrades and backups. The Kafka development stack remains separate.
+
 ## MySQL configuration
 
 Set `SPRING_DATASOURCE_PASSWORD` in the backend process environment or your IDE's
@@ -30,7 +42,7 @@ to Spring Boot, preserving the path, public host, scheme and authorization
 header. Configure forwarded headers on the trusted proxy and backend if TLS
 terminates at the proxy. The Vite proxy is not bundled into the static build.
 
-For separate origins, set `VITE_API_BASE_URL=https://api.example.com/api`
+For separate same-site origins using HTTPS, set `VITE_API_BASE_URL=https://api.example.com/api`
 before building the frontend and set `CHESS_ALLOWED_ORIGINS=https://chess.example.com`
 in the Spring Boot environment before startup. Use the actual addresses.
 Multiple frontend origins can be comma-separated. Include any nonstandard

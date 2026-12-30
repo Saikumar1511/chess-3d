@@ -1,0 +1,44 @@
+name: animal-chess
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: chess_game
+      MYSQL_USER: chess_app
+      MYSQL_PASSWORD: ${CHESS_DB_PASSWORD:?Set CHESS_DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${CHESS_ROOT_PASSWORD:?Set CHESS_ROOT_PASSWORD}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      SPRING_DATASOURCE_PASSWORD: ${CHESS_DB_PASSWORD:?Set CHESS_DB_PASSWORD}
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CHESS_DOMAIN: ${CHESS_DOMAIN:?Set CHESS_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+volumes:
+  mysql-data:
+  caddy-data:
+  caddy-config:

@@ -4,6 +4,8 @@ export type LocalGame = {
   whitePlayerName: string;
   blackPlayerName: string;
   moves: string[];
+  archiveId?: string;
+  owner?: string;
   computer?: import("./computer").Computer;
   ended?: boolean;
   result?: string;
