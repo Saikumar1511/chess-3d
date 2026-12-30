@@ -1,7 +1,7 @@
 import { savedTheme, themes, type Theme } from "./boardThemes";
 import { useAnimalAudio } from "./AnimalAudio";
 import { resultLabel } from "../services/lobby";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffectEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Chess } from "chess.js";
 import { expectedPosition, matchesPosition } from "../services/position";
 
@@ -38,6 +38,8 @@ const pieceTypeMap = {
 interface ChessBoardProps {
   game: GameResponse | null;
   playerName: string;
+  computer?: import("../services/computer").Computer;
+  spectator?: boolean;
   shared?: boolean;
   ended?: boolean;
   initialMoves?: string[];
@@ -67,7 +69,7 @@ function replay(line: string[]) {
   return { chess, capturedPieces, moveHistory };
 }
 
-function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onLocalChange, onGameUpdated }: ChessBoardProps) {
+function ChessBoard({ game, playerName, computer, spectator, shared = false, ended, initialMoves, onLocalChange, onGameUpdated }: ChessBoardProps) {
   const [theme, setTheme] = useState(savedTheme);
   const { player, muted, setMuted, volume, setVolume, capturesOnly, setCapturesOnly } = useAnimalAudio();
   const [use3D, setUse3D] = useState(supports3D);
@@ -110,9 +112,9 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
     ? chess.moves({ square: selectedSquare, verbose: true })
     : [];
   const legalTargets = legalMoves.map(move => move.to);
-  const side = game?.whitePlayerName === playerName ? "WHITE"
+  const side = spectator ? null : game?.whitePlayerName === playerName ? "WHITE"
     : game?.blackPlayerName === playerName ? "BLACK" : null;
-  const blackSide = !shared && side === "BLACK";
+  const blackSide = computer ? computer.color === "w" : !shared && side === "BLACK";
   useEffect(() => {
     if (game && !ready) return;
     const previous = previousLine.current;
@@ -129,7 +131,26 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
       move.captured ? animals[move.captured] : undefined);
   }, [game, ready, line, live, use3D, reviewing, player]);
   const isGameOver = game ? game.status === "COMPLETED" : ended || chess.isGameOver();
-  const blocked = reviewing || busy || !ready || isGameOver ||
+  const playReply = useEffectEvent((move: string) => void play(move));
+  const thinking = computer && !isGameOver && computer.color === live.chess.turn();
+  useEffect(() => {
+    if (!thinking || !computer) return;
+    const worker = new Worker(new URL("../services/computer.worker.ts", import.meta.url), { type: "module" });
+    let timer: number;
+    const started = performance.now();
+    worker.onmessage = ({data}) => {
+      if (!data) return;
+      timer = window.setTimeout(() => playReply(data), Math.max(0, 950 - (performance.now() - started)));
+    };
+    worker.onerror = () => setError("Computer unavailable. Return to the lobby and resume to retry.");
+    worker.postMessage({ line, difficulty: computer.difficulty });
+    return () => {
+      window.clearTimeout(timer);
+      worker.terminate();
+    };
+  }, [thinking, line, computer]);
+
+  const blocked = spectator || thinking || reviewing || busy || !ready || isGameOver ||
     (game !== null && (game.status !== "ACTIVE" || side !== game.currentTurn));
 
   useEffect(() => {
@@ -207,12 +228,12 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
   }
 
   async function play(uci: string | null, action: UndoAction = "REQUEST") {
-    if (saving.current || !ready) return;
+    if (spectator || saving.current || !ready) return;
     setSelectedSquare(null);
     setPromotion(null);
     setError("");
     if (gameId === undefined) {
-      const next = uci ? [...line, uci] : line.slice(0, -1);
+      const next = uci ? [...line, uci] : line.slice(0, computer && !thinking ? -2 : -1);
       setLine(next);
       onLocalChange?.(next);
       return;
@@ -263,7 +284,7 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
     }
   }
 
-  const undoDisabled = reviewing || !ready || busy || !line.length || (!!game && (!side || !lastMoveId));
+  const undoDisabled = (computer?.color === "w" && line.length < 2) || reviewing || !ready || busy || !line.length || (!!game && (!side || !lastMoveId));
   const currentPlayer = chess.turn() === "w" ? "White" : "Black";
 
   const winner = chess.turn() === "w" ? "Black" : "White";
@@ -332,6 +353,9 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
         : "Your turn.";
   }
 
+
+  if (thinking && !reviewing) gameStatusMessage = "Computer is thinking...";
+  if (spectator && !reviewing) gameStatusMessage = "Watching live. " + currentPlayer + " to move.";
 
   const convertPiece = (
     piece: (typeof chessPosition)[number][number],
@@ -460,7 +484,7 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
         <button disabled={busy || !reviewing} onClick={() => navigate(ply + 1)}>Next</button>
         {reviewing && <button onClick={() => navigate(line.length)}>Latest</button>}
       </div>}
-      {!isGameOver && !game?.offeredBy && game?.status !== "COMPLETED" && (
+      {!spectator && !isGameOver && !game?.offeredBy && game?.status !== "COMPLETED" && (
       <div className="board-controls">
         {game?.undoRequestedBy ? (
           game.undoRequestedBy === side ? (

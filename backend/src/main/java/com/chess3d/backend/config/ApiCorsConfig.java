@@ -19,7 +19,7 @@ public class ApiCorsConfig implements WebMvcConfigurer {
             registry.addMapping("/api/**")
                     .allowedOrigins(origins)
                     .allowedMethods("GET", "POST")
-                    .allowedHeaders("Authorization", "Content-Type");
+                    .allowedHeaders("Authorization", "Content-Type", "X-Match-Key");
         }
     }
 }

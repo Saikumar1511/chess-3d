@@ -38,7 +38,7 @@ async function apiRequest<T>(
 }
 
 type Seat = "WHITE" | "BLACK";
-type PlayerSession = { game: GameResponse; token: string };
+type PlayerSession = { game: GameResponse; token: string; inviteCode?: string };
 
 function seatKey(id: number, seat: Seat) {
   return `chess.player.${id}.${seat}`;
@@ -68,7 +68,7 @@ export function hasSeat(id: number, seat: Seat) {
   return Boolean(playerToken(id, seat));
 }
 
-async function claimSeat(endpoint: string, seat: Seat, body: string) {
+async function claimSeat(endpoint: string, seat: Seat | "MATCH", body: string, headers?: Record<string, string>) {
   // Check persistence before claiming a seat whose token is issued only once.
   try {
     localStorage.setItem("chess.storageCheck", "0".repeat(128));
@@ -76,11 +76,13 @@ async function claimSeat(endpoint: string, seat: Seat, body: string) {
   } catch {
     throw new Error("Allow site storage to create or join an online game.");
   }
-  const { game, token } = await apiRequest<PlayerSession>(endpoint, {
+  const { game, token, inviteCode } = await apiRequest<PlayerSession>(endpoint, {
     method: "POST",
-    body,
+    body, headers,
   });
-  localStorage.setItem(seatKey(game.id, seat), token);
+  const color = seat === "MATCH" ? (game.matchmaking ? "WHITE" : "BLACK") : seat;
+  localStorage.setItem(seatKey(game.id, color), token);
+  if (inviteCode) localStorage.setItem("chess.invite." + game.id, inviteCode);
   return game;
 }
 
@@ -91,11 +93,25 @@ function playerHeaders(id: number, seat: Seat) {
 }
 
 // Create a new game. The creator becomes White.
-export function createGame(whitePlayerName: string, minutes: number) {
-  return claimSeat("/games", "WHITE", JSON.stringify({ whitePlayerName, minutes }));
+export function createGame(whitePlayerName: string, minutes: number, privateGame = false) {
+  return claimSeat("/games", "WHITE", JSON.stringify({ whitePlayerName, minutes, privateGame }));
 }
 
-// Retrieve all available games.
+export function matchGame(whitePlayerName: string, minutes: number) {
+  let key = localStorage.getItem("chess.matchKey");
+  if (!key) {
+    key = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem("chess.matchKey", key);
+  }
+  return claimSeat("/games/match", "MATCH", JSON.stringify({ whitePlayerName, minutes, privateGame: false }), { "X-Match-Key": key });
+}
+
+function readHeaders(id: number): HeadersInit {
+  if (hasSeat(id, "WHITE")) return playerHeaders(id, "WHITE");
+  if (hasSeat(id, "BLACK")) return playerHeaders(id, "BLACK");
+  return {};
+}
+
 export function inheritSeats(game: GameResponse) {
   if (!game.rematchId) return;
   for (const seat of ["WHITE", "BLACK"] as const) {
@@ -111,20 +127,44 @@ export function sendOffer(game: GameResponse, seat: Seat, action: OfferAction) {
     { method: "POST", headers: playerHeaders(game.id, seat) });
 }
 
+// Closed invitations never re-enter play. Skip them on later lobby polls.
+const closedInvitations = new Set<number>();
+
 export async function getGames() {
   const games = await apiRequest<GameResponse[]>("/games");
   games.filter(g => g.rematchId).sort((a, b) => a.id - b.id).forEach(inheritSeats);
-  return games;
+  // Private games and pending searches are visible only to their seat holders.
+  const known = new Set(games.map(g => g.id));
+  const missing = new Set<number>();
+  for (const key of Object.keys(localStorage)) {
+    const match = /^chess\.player\.(\d+)\.(WHITE|BLACK)$/.exec(key);
+    if (match && !closedInvitations.has(Number(match[1])) && !known.has(Number(match[1]))) missing.add(Number(match[1]));
+  }
+  const saved = await Promise.allSettled(Array.from(missing, getGame));
+  for (const item of saved) {
+    if (item.status !== "fulfilled") continue;
+    const game = item.value;
+    if (game.gameResult === "EXPIRED" || game.gameResult === "CANCELLED") {
+      closedInvitations.add(game.id);
+      continue;
+    }
+    games.push(game);
+    if (game.rematchId && !missing.has(game.rematchId) && !known.has(game.rematchId)) {
+      inheritSeats(game);
+      games.push(await getGame(game.rematchId));
+    }
+  }
+  return games.sort((a, b) => a.id - b.id);
 }
 
 // Retrieve a particular game.
 export function getGame(gameId: number) {
-  return apiRequest<GameResponse>(`/games/${gameId}`);
+  return apiRequest<GameResponse>(`/games/${gameId}`, { headers: readHeaders(gameId), cache: "no-store" });
 }
 
 // Join an existing game. The joining player becomes Black.
-export function joinGame(gameId: number, blackPlayerName: string) {
-  return claimSeat(`/games/${gameId}/join`, "BLACK", JSON.stringify({ blackPlayerName }));
+export function joinGame(gameId: number, blackPlayerName: string, inviteCode?: string) {
+  return claimSeat(`/games/${gameId}/join`, "BLACK", JSON.stringify({ blackPlayerName, inviteCode }));
 }
 
 // Submit a chess move.
@@ -145,7 +185,7 @@ export function syncGame(gameId: number, afterId?: number) {
   const query = afterId === undefined ? "" : "?afterId=" + afterId;
   return apiRequest<{ game: GameResponse; reset: boolean; moves: ChessMoveResponse[] }>(
     `/games/${gameId}/sync${query}`,
-    { cache: "no-store" },
+    { cache: "no-store", headers: readHeaders(gameId) },
   );
 }
 

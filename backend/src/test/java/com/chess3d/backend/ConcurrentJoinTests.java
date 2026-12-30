@@ -31,6 +31,45 @@ class ConcurrentJoinTests {
     private com.chess3d.backend.repository.GameRepository games;
 
     @Test
+    void privateLinkClaimsOnlyBlackAndPrivateRematchesStayHidden() {
+        var host = service.createGame(new CreateGameRequest("Alice", 0, true));
+        Long id = host.game().id();
+        assertTrue(service.getAllGames().stream().noneMatch(g -> g.id().equals(id)));
+        assertThrows(ResponseStatusException.class, () -> service.requireReadable(id, null));
+        assertThrows(ResponseStatusException.class, () -> service.joinGame(id, "Bob"));
+        assertThrows(ResponseStatusException.class, () -> service.joinGame(id, "Bob", "wrong"));
+        var guest = service.joinGame(id, "Bob", host.inviteCode());
+        assertNull(guest.inviteCode());
+        String black = "Bearer " + guest.token();
+        String white = "Bearer " + host.token();
+        service.requireReadable(id, black);
+        assertThrows(ResponseStatusException.class, () -> service.requireReadable(id, "Bearer " + host.inviteCode()));
+        assertThrows(ResponseStatusException.class, () -> service.joinGame(id, "Carol", host.inviteCode()));
+        service.finishGame(id, black, false);
+        service.offer(id, white, OfferAction.REMATCH, 0);
+        Long next = service.offer(id, black, OfferAction.ACCEPT, 1).rematchId();
+        assertThrows(ResponseStatusException.class, () -> service.requireReadable(next, null));
+        service.requireReadable(next, white);
+    }
+
+    @Test
+    void matchQueueSeparatesClocksAndForbidsDirectJoins() {
+        var first = service.match(new CreateGameRequest("Alice", 3), "a".repeat(32));
+        Long id = first.game().id();
+        assertThrows(ResponseStatusException.class, () -> service.joinGame(id, "Bob"));
+        assertThrows(ResponseStatusException.class, () -> service.match(new CreateGameRequest("X"), "a".repeat(32)));
+        var other = service.match(new CreateGameRequest("Carol", 5), "c".repeat(32));
+        assertNotEquals(id, other.game().id());
+        var second = service.match(new CreateGameRequest("Bob", 3), "b".repeat(32));
+        assertEquals(id, second.game().id());
+        assertEquals("ACTIVE", second.game().status());
+        service.requireReadable(id, null);
+        assertThrows(ResponseStatusException.class, () -> service.makeMove(id, null, "e2e4", 0));
+        service.makeMove(id, "Bearer " + first.token(), "e2e4", 0);
+        service.makeMove(id, "Bearer " + second.token(), "e7e5", 1);
+    }
+
+    @Test
     void negotiatedDrawAndSwappedRematchKeepSeatsAndResetClocks() {
         var host = service.createGame(new CreateGameRequest("Alice", 5));
         Long id = host.game().id();

@@ -326,7 +326,7 @@
   line-height: 1.5;
   font-size: .94rem;
 }
-.lobby button, .match-bar button, .lobby input {
+.lobby button, .match-bar button, .lobby input, .panel button, .private-link input {
   font: inherit;
   border-radius: 8px;
   color: inherit;
@@ -349,7 +349,8 @@
 .lobby form { align-items: end; }
 .lobby label { flex: 1; min-width: 0; }
 .lobby input { display: block; margin-top: 7px; width: 100%; box-sizing: border-box; background: #171614; }
-.lobby .primary { background: #e8bd75; color: #201a14; font-weight: bold; }
+.panel button { cursor: pointer; }
+.panel .primary { background: #e8bd75; color: #201a14; font-weight: bold; }
 .library { padding: 12px 4px; }
 .library h2 { font-size: 1.25rem; margin-bottom: 0; }
 .library p { margin-top: 6px; }
@@ -485,4 +486,12 @@
   @keyframes defeated {
     40%, 66% { transform: translateY(8%) rotate(-56deg); opacity: .7; }
   }
+}
+
+.private-link { display: flex; gap: 10px; flex-wrap: wrap; }
+.private-link input { flex: 1; min-width: 0; background: #171614; }
+.lobby nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 720px) {
+  .lobby nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lobby nav button { font-size: .92rem; padding: 6px 2px; }
 }

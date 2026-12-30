@@ -4,6 +4,7 @@ export type LocalGame = {
   whitePlayerName: string;
   blackPlayerName: string;
   moves: string[];
+  computer?: import("./computer").Computer;
   ended?: boolean;
   result?: string;
   minutes?: number;
