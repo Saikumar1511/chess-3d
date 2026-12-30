@@ -1,3 +1,5 @@
+import { savedTheme, themes, type Theme } from "./boardThemes";
+import { useAnimalAudio } from "./AnimalAudio";
 import { resultLabel } from "../services/lobby";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Chess } from "chess.js";
@@ -66,9 +68,12 @@ function replay(line: string[]) {
 }
 
 function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onLocalChange, onGameUpdated }: ChessBoardProps) {
+  const [theme, setTheme] = useState(savedTheme);
+  const { player, muted, setMuted, volume, setVolume, capturesOnly, setCapturesOnly } = useAnimalAudio();
   const [use3D, setUse3D] = useState(supports3D);
   const gameId = game?.id;
   const [line, setLine] = useState<string[]>(initialMoves ?? []);
+  const previousLine = useRef<string[] | null>(game ? null : line);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [promotion, setPromotion] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -107,6 +112,22 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
   const legalTargets = legalMoves.map(move => move.to);
   const side = game?.whitePlayerName === playerName ? "WHITE"
     : game?.blackPlayerName === playerName ? "BLACK" : null;
+  const blackSide = !shared && side === "BLACK";
+  useEffect(() => {
+    if (game && !ready) return;
+    const previous = previousLine.current;
+    previousLine.current = line;
+    if (use3D || reviewing || !previous || line.length !== previous.length + 1 ||
+        !previous.every((move, i) => move === line[i])) return;
+    const move = live.chess.history({ verbose: true }).at(-1);
+    if (!move) return;
+    const animals = { p: "wolf", n: "horse", b: "camel", r: "elephant", q: "tiger", k: "lion" } as const;
+    const dz = Number(move.to[1]) - Number(move.from[1]);
+    const distance = Math.hypot(move.to.charCodeAt(0) - move.from.charCodeAt(0), dz);
+    player.changeMove(move);
+    void player.play(640, !!move.captured, Math.abs(dz) === 2, animals[move.piece], distance,
+      move.captured ? animals[move.captured] : undefined);
+  }, [game, ready, line, live, use3D, reviewing, player]);
   const isGameOver = game ? game.status === "COMPLETED" : ended || chess.isGameOver();
   const blocked = reviewing || busy || !ready || isGameOver ||
     (game !== null && (game.status !== "ACTIVE" || side !== game.currentTurn));
@@ -328,8 +349,10 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
     };
   };
 
+  const mate = !reviewing && chess.isCheckmate();
+  const displayRows = blackSide ? [...chessPosition].reverse() : chessPosition;
   return (
-    <div>
+    <div className={mate ? "mate-position" : ""}>
       {/* Game Status Panel */}
       {(!isGameOver || reviewing || syncError || error) && <GameStatus
         title={gameStatusTitle}
@@ -345,6 +368,32 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
           </button>
         ) : <small>WebGL 2 unavailable. Playing in 2D.</small>}
       </div>
+      <details className="board-settings">
+        <summary>Board &amp; sound</summary>
+        <div>
+          <label>Theme <select value={theme} onChange={event => {
+            const next = event.target.value as Theme;
+            setTheme(next);
+            try { localStorage.setItem("chess.theme", next); } catch { /* In-memory only. */ }
+          }}>
+            {Object.keys(themes).map(name => <option key={name}>{name}</option>)}
+          </select></label>
+          <label>Animal sounds <select value={muted || !volume ? "Off" : capturesOnly ? "Captures" : "All moves"}
+            onChange={event => {
+              const mode = event.target.value;
+              setMuted(mode === "Off");
+              setCapturesOnly(mode === "Captures");
+              if (!volume && mode !== "Off") setVolume(.65);
+            }}>
+            <option>All moves</option><option>Captures</option><option>Off</option>
+          </select></label>
+          <label>Volume <input type="range" aria-label="Animal sound volume" min={0} max={100}
+            value={Math.round(volume * 100)} onChange={event => {
+              setVolume(Number(event.target.value) / 100);
+              setMuted(!Number(event.target.value));
+            }} /></label>
+        </div>
+      </details>
       {use3D ? (
         <Suspense fallback={<p>Loading 3D board…</p>}>
           <Board3D
@@ -354,13 +403,15 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
             targets={legalTargets}
             captures={legalMoves.filter(move => move.isCapture() || move.isEnPassant()).map(move => move.to)}
             onSquare={handleSquareClick}
-            blackSide={false}
+            blackSide={blackSide} theme={theme} player={player} mate={mate} reviewing={reviewing}
           />
         </Suspense>
       ) : (
-      <div className="chess-board">
-        {chessPosition.map((row, rowIndex) =>
-          row.map((piece, colIndex) => {
+      <div className="chess-board" style={{ "--light": themes[theme].light, "--dark": themes[theme].dark } as React.CSSProperties}>
+        {displayRows.map((row, rank) =>
+          (blackSide ? [...row].reverse() : row).map((piece, file) => {
+            const rowIndex = blackSide ? 7 - rank : rank;
+            const colIndex = blackSide ? 7 - file : file;
             const square = `${String.fromCharCode(
               97 + colIndex,
             )}${8 - rowIndex}` as Square;
@@ -377,6 +428,7 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
             return (
               <ChessSquare
                 key={square}
+                blackSide={blackSide}
                 piece={convertPiece(piece, rowIndex, colIndex)}
                 row={rowIndex}
                 col={colIndex}

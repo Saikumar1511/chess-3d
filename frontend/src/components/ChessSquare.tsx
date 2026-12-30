@@ -3,6 +3,7 @@ import ChessPiece from "./ChessPiece";
 
 interface ChessSquareProps {
   piece: ChessPieceType | null;
+  blackSide: boolean;
   row: number;
   col: number;
   recent: boolean;
@@ -15,7 +16,7 @@ interface ChessSquareProps {
 
 function ChessSquare({
   piece,
-  row,
+  blackSide, row,
   col,
   recent, checked,
   isSelected,
@@ -27,6 +28,7 @@ function ChessSquare({
 
   return (
     <div
+      data-square={"abcdefgh"[col] + (8 - row)}
       className={`chess-square ${recent ? "recent" : ""} ${checked ? "in-check" : ""}
         ${isDark ? "dark-square" : "light-square"}
         ${isSelected ? "selected-square" : ""}
@@ -37,11 +39,11 @@ function ChessSquare({
     >
       {piece && <ChessPiece piece={piece} />}
 
-      {row === 7 && (
+      {row === (blackSide ? 0 : 7) && (
         <span className="coordinate file-coordinate">{"abcdefgh"[col]}</span>
       )}
 
-      {col === 0 && (
+      {col === (blackSide ? 7 : 0) && (
         <span className="coordinate rank-coordinate">{8 - row}</span>
       )}
     </div>

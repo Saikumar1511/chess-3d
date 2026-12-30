@@ -1,3 +1,4 @@
+import { themes, type Theme } from "./boardThemes";
 import { RoundedBox } from "@react-three/drei";
 import { SRGBColorSpace } from "three";
 
@@ -45,7 +46,7 @@ function grain(ctx: Brush, width: number, height: number, base: string, random: 
   ctx.restore();
 }
 
-function makeBoard() {
+function makeBoard(theme: Theme, black: boolean) {
   // 160 pixels per square, with half a square of walnut on each edge.
   const ctx = surface(1440);
   const random = randomSource(734);
@@ -72,7 +73,7 @@ function makeBoard() {
       ctx.translate(160 + 160*col, 160 + 160*row);
       if (dark) ctx.rotate(Math.PI/2);
       ctx.translate(-80,-80);
-      grain(ctx,160,160,dark ? "#38655e" : "#e3c797",random);
+      grain(ctx,160,160,dark ? themes[theme].dark : themes[theme].light,random);
       ctx.strokeStyle = "rgba(36,18,7,.32)";
       ctx.lineWidth = 2;
       ctx.strokeRect(0,0,160,160);
@@ -94,8 +95,13 @@ function makeBoard() {
   for (let i=0; i<8; i++) {
     const center = 160+i*160;
     for (const edge of [40,1400]) {
-      ctx.fillText("abcdefgh"[i],center,edge-1);
-      ctx.fillText(String(8-i),edge,center);
+      for (const [label, x, y] of [["abcdefgh"[i], center, edge], [String(8-i), edge, center]] as const) {
+        ctx.save();
+        ctx.translate(x, y);
+        if (black) ctx.rotate(Math.PI);
+        ctx.fillText(label, 0, -1);
+        ctx.restore();
+      }
     }
   }
   for (const x of [40,1400]) for (const y of [40,1400]) {
@@ -143,19 +149,25 @@ function makeFelt() {
 }
 
 // Share CPU canvases. React Three Fiber owns and disposes the GPU textures.
-let textures: {board: HTMLCanvasElement; felt: HTMLCanvasElement} | undefined;
-function surfaces() {
-  return textures ??= {board:makeBoard(), felt:makeFelt()};
+let felt: HTMLCanvasElement | undefined;
+let cached: { theme: Theme; black: boolean; board: HTMLCanvasElement } | undefined;
+
+function surfaces(theme: Theme, black: boolean) {
+  felt ??= makeFelt();
+  if (!cached || cached.theme !== theme || cached.black !== black) {
+    cached = { theme, black, board: makeBoard(theme, black) };
+  }
+  return { board: cached.board, felt };
 }
 
-export default function BoardEnvironment() {
-  const {board, felt} = surfaces();
+export default function BoardEnvironment({ theme, black, mobile }: { theme: Theme; black: boolean; mobile: boolean }) {
+  const { board, felt } = surfaces(theme, black);
   return (
     <>
       <color attach="background" args={["#101513"]} />
       <hemisphereLight args={["#fffbef","#a5abbc",1.24]} />
       <directionalLight position={[-5,10,3]} intensity={2.05} color="#fff1dc"
-        castShadow shadow-mapSize={[1024,1024]} shadow-bias={-.00025}
+        castShadow shadow-mapSize={mobile ? [512,512] : [1024,1024]} shadow-bias={-.00025}
         shadow-normalBias={.012} shadow-radius={3}
         shadow-camera-left={-7} shadow-camera-right={7}
         shadow-camera-top={7} shadow-camera-bottom={-7} />
@@ -176,7 +188,7 @@ export default function BoardEnvironment() {
       <mesh rotation-x={-Math.PI/2} position-y={-.003} receiveShadow>
         <planeGeometry args={[9,9]} />
         <meshStandardMaterial roughness={.5}>
-          <canvasTexture attach="map" image={board} colorSpace={SRGBColorSpace} anisotropy={4} />
+          <canvasTexture key={theme + black} attach="map" image={board} colorSpace={SRGBColorSpace} anisotropy={4} />
         </meshStandardMaterial>
       </mesh>
     </>

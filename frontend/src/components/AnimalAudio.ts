@@ -23,6 +23,7 @@ class AnimalPlayer {
   private pending?: Promise<void>;
   private generation = 0;
   private gain = 0;
+  private capturesOnly = false;
   private previous: object | null = null;
 
   changeMove(move: object | null) {
@@ -34,7 +35,7 @@ class AnimalPlayer {
 
   // Called directly from an input gesture, including a tap on the board.
   unlock() {
-    if (!window.AudioContext) return;
+    if (!this.gain || !window.AudioContext) return;
     if (!this.context) {
       const ctx = new AudioContext();
       this.context = ctx;
@@ -55,7 +56,8 @@ class AnimalPlayer {
     if (this.context.state === "suspended") void this.context.resume().catch(() => {});
   }
 
-  setGain(value: number) {
+  setGain(value: number, capturesOnly: boolean) {
+    this.capturesOnly = capturesOnly;
     this.gain = value;
     if (!value) this.cancel();
     if (this.output && this.context) {
@@ -73,7 +75,7 @@ class AnimalPlayer {
     const generation = this.generation;
     const ctx = this.context;
     const out = this.output;
-    if (!ctx || !out || !this.gain || document.hidden) return;
+    if (!ctx || !out || !this.gain || document.hidden || (this.capturesOnly && !capture)) return;
     const start = performance.now();
     // Contact times sampled from the four foot bones in the wolf GLBs.
     const contacts = capture ? [.24, .35, .83, .89]
@@ -110,7 +112,7 @@ class AnimalPlayer {
       }
       if (has(animal, "kill")) cues.push({sound:"kill", at:.52, gain:.85, rate:1});
       if (victim) {
-        if (has(victim, "hurt")) cues.push({animal:victim, sound:"hurt", at:.36, gain:.85, rate:1});
+        if (has(victim, "hurt")) cues.push({animal:victim, sound:"hurt", at:.49, gain:.85, rate:1});
         if (has(victim, "death")) cues.push({animal:victim, sound:"death", at:.58, gain:.8, rate:1});
         if (has(victim, "bodyfall")) cues.push({animal:victim, sound:"bodyfall", at:.74, gain:.9, rate:1});
       }
@@ -147,16 +149,18 @@ class AnimalPlayer {
 
 export function useAnimalAudio() {
   const [player] = useState(() => new AnimalPlayer());
+  const [capturesOnly, setCapturesOnly] = useState(() => Boolean(preference("chess.capturesOnly", 0)));
   const [volume, setVolume] = useState(() => preference("chess.wolf.volume", .65));
   const [muted, setMuted] = useState(() => Boolean(preference("chess.wolf.muted", 0)));
 
   useEffect(() => {
-    player.setGain(muted ? 0 : volume);
+    player.setGain(muted ? 0 : volume, capturesOnly);
     try {
+      localStorage.setItem("chess.capturesOnly", capturesOnly ? "1" : "0");
       localStorage.setItem("chess.wolf.volume", String(volume));
       localStorage.setItem("chess.wolf.muted", muted ? "1" : "0");
     } catch { /* Keep settings in memory. */ }
-  }, [player, volume, muted]);
+  }, [player, volume, muted, capturesOnly]);
 
   useEffect(() => {
     const unlock = () => player.unlock();
@@ -172,5 +176,5 @@ export function useAnimalAudio() {
     };
   }, [player]);
 
-  return { player, volume, setVolume, muted, setMuted };
+  return { player, volume, setVolume, muted, setMuted, capturesOnly, setCapturesOnly };
 }

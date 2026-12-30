@@ -121,12 +121,16 @@ function AnimalRig({ model, color, motion, kind, identity, attacking }: Omit<Pro
     };
   }, [rig,invalidate]);
 
+  const reduced = useMemo(() => window.matchMedia("(prefers-reduced-motion: reduce)"), []);
+  const lastIdle = useRef(0);
   useFrame(() => {
-    if (!motion && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!motion && reduced.matches) return;
     const now = performance.now();
+    if (!motion && now - lastIdle.current < 48) return;
+    lastIdle.current = now;
     if (start.current < 0) start.current = now;
     const elapsed = (now - start.current) / 1000;
-    rig.mixer.setTime(motion ? elapsed : elapsed * (.9 + phase * .2) + phase * 4);
+    rig.mixer.setTime(motion ? (motion.defeated ? Math.max(0, elapsed - motion.duration * .00044) / .56 : elapsed) : elapsed * (.9 + phase * .2) + phase * 4);
   });
 
   return (
@@ -146,14 +150,14 @@ function AnimalRig({ model, color, motion, kind, identity, attacking }: Omit<Pro
 }
 
 // One timer for the whole board. The move wrapper drives its own full-rate frames.
-export function IdleFrames() {
+export function IdleFrames({ mobile }: { mobile: boolean }) {
   const invalidate = useThree(state => state.invalidate);
   useEffect(() => {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     const timer = window.setInterval(() => {
       if (!document.hidden && !reduced.matches) invalidate();
-    }, 50);
+    }, mobile ? 125 : 66);
     return () => window.clearInterval(timer);
-  }, [invalidate]);
+  }, [invalidate, mobile]);
   return null;
 }
