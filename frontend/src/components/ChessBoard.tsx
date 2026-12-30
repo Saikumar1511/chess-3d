@@ -85,7 +85,21 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
     moves: string[];
     position: ReturnType<typeof expectedPosition>;
   } | null>(null);
-  const { chess, capturedPieces, moveHistory } = useMemo(() => replay(line), [line]);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const ply = Math.min(cursor ?? line.length, line.length);
+  const reviewing = ply < line.length;
+  const live = useMemo(() => replay(line), [line]);
+  const { moveHistory } = live;
+  const { chess, capturedPieces } = useMemo(
+    () => reviewing ? replay(line.slice(0, ply)) : live, [line, live, ply, reviewing]);
+  const last = line[ply - 1];
+  const recent = last ? [last.slice(0, 2), last.slice(2, 4)] : [];
+  function navigate(next: number) {
+    setCursor(next >= line.length ? null : Math.max(0, next));
+    setSelectedSquare(null);
+    setPromotion(null);
+    setError("");
+  }
   const chessPosition = chess.board();
   const legalMoves = selectedSquare
     ? chess.moves({ square: selectedSquare, verbose: true })
@@ -94,7 +108,7 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
   const side = game?.whitePlayerName === playerName ? "WHITE"
     : game?.blackPlayerName === playerName ? "BLACK" : null;
   const isGameOver = game ? game.status === "COMPLETED" : ended || chess.isGameOver();
-  const blocked = busy || !ready || isGameOver ||
+  const blocked = reviewing || busy || !ready || isGameOver ||
     (game !== null && (game.status !== "ACTIVE" || side !== game.currentTurn));
 
   useEffect(() => {
@@ -228,7 +242,7 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
     }
   }
 
-  const undoDisabled = !ready || busy || !line.length || (!!game && (!side || !lastMoveId));
+  const undoDisabled = reviewing || !ready || busy || !line.length || (!!game && (!side || !lastMoveId));
   const currentPlayer = chess.turn() === "w" ? "White" : "Black";
 
   const winner = chess.turn() === "w" ? "Black" : "White";
@@ -273,7 +287,10 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
     gameStatusType = "playing";
   }
 
-  if (ended) {
+  if (reviewing) {
+    gameStatusTitle = "Reviewing move " + ply + " of " + line.length;
+    gameStatusMessage = "Use Previous and Next to review, or Latest to return.";
+  } else if (ended) {
     gameStatusTitle = "Game ended";
     gameStatusMessage = "You can review the final position and moves.";
   } else if (game && !ready) {
@@ -314,12 +331,12 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
   return (
     <div>
       {/* Game Status Panel */}
-      <GameStatus
+      {(!isGameOver || reviewing || syncError || error) && <GameStatus
         title={gameStatusTitle}
         message={gameStatusMessage}
         type={gameStatusType}
         error={syncError || error}
-      />
+      />}
 
       <div className="board-controls" style={{justifyContent:"center", marginBottom:12}}>
         {webGLAvailable ? (
@@ -332,6 +349,7 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
         <Suspense fallback={<p>Loading 3D board…</p>}>
           <Board3D
             board={chessPosition.map((row,r) => row.map((piece,c) => convertPiece(piece,r,c)))}
+            recentSquares={recent}
             selected={selectedSquare}
             targets={legalTargets}
             captures={legalMoves.filter(move => move.isCapture() || move.isEnPassant()).map(move => move.to)}
@@ -362,6 +380,8 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
                 piece={convertPiece(piece, rowIndex, colIndex)}
                 row={rowIndex}
                 col={colIndex}
+                recent={recent.includes(square)}
+                checked={piece?.type === "k" && piece.color === chess.turn() && chess.isCheck()}
                 isSelected={isSelected}
                 isLegalTarget={isLegalTarget}
                 isCaptureTarget={isCaptureTarget}
@@ -382,7 +402,13 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
           <button onClick={() => setPromotion(null)}>Cancel</button>
         </div>
       )}
-      {!ended && !game?.gameResult?.endsWith("_RESIGNED") && (
+      {!!line.length && <div className="board-controls history-controls">
+        <button disabled={busy || !ply} onClick={() => navigate(ply - 1)}>Previous</button>
+        <span>{ply} / {line.length}</span>
+        <button disabled={busy || !reviewing} onClick={() => navigate(ply + 1)}>Next</button>
+        {reviewing && <button onClick={() => navigate(line.length)}>Latest</button>}
+      </div>}
+      {!isGameOver && !game?.offeredBy && game?.status !== "COMPLETED" && (
       <div className="board-controls">
         {game?.undoRequestedBy ? (
           game.undoRequestedBy === side ? (
@@ -465,9 +491,10 @@ function ChessBoard({ game, playerName, shared = false, ended, initialMoves, onL
                 <li key={moveIndex}>
                   <span className="move-number">{moveIndex + 1}.</span>
 
-                  <span>{moveHistory[moveIndex * 2]}</span>
-
-                  <span>{moveHistory[moveIndex * 2 + 1] ?? "—"}</span>
+                  {[moveIndex * 2, moveIndex * 2 + 1].map(i => moveHistory[i] &&
+                    <button key={i} aria-current={ply === i + 1} onClick={() => navigate(i + 1)}>
+                      {moveHistory[i]}
+                    </button>)}
                 </li>
               ),
             )}

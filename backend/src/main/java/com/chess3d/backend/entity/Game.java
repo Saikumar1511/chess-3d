@@ -70,6 +70,53 @@ public class Game {
         undoRequestId = null;
     }
 
+    private Integer minutes;
+    private Long whiteMs;
+    private Long blackMs;
+    private Long turnStarted;
+    private String offeredBy;
+    private String offerType;
+    private Long rematchId;
+    private Boolean swapped;
+
+    public void configureClock(int minutes) {
+        this.minutes = minutes;
+        whiteMs = blackMs = minutes * 60000L;
+    }
+
+    public int getMinutes() { return minutes == null ? 0 : minutes; }
+
+    public void startClock(long now) {
+        if (getMinutes() > 0) turnStarted = now;
+    }
+
+    public long remaining(String color, long now) {
+        if (getMinutes() == 0) return 0;
+        long balance = "WHITE".equals(color) ? whiteMs : blackMs;
+        if (turnStarted != null && color.equals(currentTurn) && "ACTIVE".equals(status)) {
+            balance -= Math.max(0, now - turnStarted);
+        }
+        return Math.max(0, balance);
+    }
+
+    public boolean flagged(long now) {
+        return getMinutes() > 0 && "ACTIVE".equals(status) && remaining(currentTurn, now) == 0;
+    }
+
+    public void settleClock(long now) {
+        if (getMinutes() == 0) return;
+        whiteMs = remaining("WHITE", now);
+        blackMs = remaining("BLACK", now);
+        turnStarted = now;
+    }
+
+    public String getOfferedBy() { return offeredBy; }
+    public String getOfferType() { return offerType; }
+    public Long getRematchId() { return rematchId; }
+    public boolean isSwapped() { return Boolean.TRUE.equals(swapped); }
+    public void offer(String by, String type) { offeredBy = by; offerType = type; }
+    public void linkRematch(Long id, boolean swap) { rematchId = id; swapped = swap; }
+
     // Required by JPA
     public Game() {
     }

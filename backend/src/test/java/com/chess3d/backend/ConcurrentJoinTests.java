@@ -15,6 +15,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import static org.junit.jupiter.api.Assertions.*;
+import com.chess3d.backend.service.GameService.OfferAction;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:joins;MODE=MySQL;LOCK_TIMEOUT=10000",
@@ -28,6 +29,42 @@ class ConcurrentJoinTests {
 
     @Autowired
     private com.chess3d.backend.repository.GameRepository games;
+
+    @Test
+    void negotiatedDrawAndSwappedRematchKeepSeatsAndResetClocks() {
+        var host = service.createGame(new CreateGameRequest("Alice", 5));
+        Long id = host.game().id();
+        String white = "Bearer " + host.token();
+        String black = "Bearer " + service.joinGame(id, "Bob").token();
+        var offer = service.offer(id, white, OfferAction.DRAW, 0);
+        assertThrows(ResponseStatusException.class, () -> service.offer(id, white, OfferAction.ACCEPT, 1));
+        assertEquals("DRAW", offer.offerType());
+        assertEquals("AGREED_DRAW", service.offer(id, black, OfferAction.ACCEPT, 1).gameResult());
+        service.offer(id, black, OfferAction.SWAP, 2);
+        var result = service.offer(id, white, OfferAction.ACCEPT, 3);
+        var next = service.getGameById(result.rematchId()).orElseThrow();
+        assertEquals("Bob", next.whitePlayerName());
+        assertEquals(300000, next.blackMs());
+        service.makeMove(next.id(), black, "e2e4", 0);
+        assertThrows(ResponseStatusException.class, () -> service.offer(id, white, OfferAction.ACCEPT, 3));
+        assertEquals("COMPLETED", service.getGameById(id).orElseThrow().status());
+    }
+
+    @Test
+    void clockStartsOnJoinAndRejectsLateMoves() {
+        var host = service.createGame(new CreateGameRequest("Alice", 1));
+        Long id = host.game().id();
+        assertEquals(60000, host.game().whiteMs());
+        service.joinGame(id, "Bob");
+        var game = games.findById(id).orElseThrow();
+        org.springframework.test.util.ReflectionTestUtils.setField(game, "turnStarted", System.currentTimeMillis() - 61000);
+        games.save(game);
+        var result = service.syncGame(id, null).game();
+        assertEquals("WHITE_TIMEOUT", result.gameResult());
+        assertEquals(0, result.whiteMs());
+        assertThrows(ResponseStatusException.class,
+                () -> service.makeMove(id, "Bearer " + host.token(), "e2e4", 0));
+    }
 
     @Test
     void staleMovesFailEvenAfterUndoAndAfterTurnReturns() {

@@ -11,6 +11,7 @@ import type { ChessBoardState, ChessPiece } from "../features/chess/chessTypes";
 
 interface Props {
   board: ChessBoardState;
+  recentSquares: string[];
   selected: string | null;
   targets: string[];
   captures: string[];
@@ -220,7 +221,7 @@ function MoveSound({ move, player }: {
   return null;
 }
 
-export default function Board3D({board, selected, targets, captures, onSquare, blackSide}: Props) {
+export default function Board3D({board, recentSquares, selected, targets, captures, onSquare, blackSide}: Props) {
   const [reset, setReset] = useState(0);
   const {player, muted, setMuted, volume, setVolume} = useAnimalAudio();
 
@@ -254,7 +255,7 @@ export default function Board3D({board, selected, targets, captures, onSquare, b
             const active = selected === square;
             const motion = playing ? move?.motions[square] : undefined;
             const victim = playing && move?.victim?.square === square ? move.victim : null;
-            const recent = square === move?.from || square === move?.to;
+            const recent = recentSquares.includes(square);
             const danger = !playing && square === check;
             return (
               <group key={square} position={[c-3.5,0,r-3.5]}

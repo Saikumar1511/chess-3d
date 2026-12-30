@@ -8,6 +8,13 @@ export interface GameResponse {
   gameResult: string | null;
   currentFen: string;
   boardRevision: number;
+  minutes: number;
+  whiteMs: number;
+  blackMs: number;
+  offeredBy: "WHITE" | "BLACK" | null;
+  offerType: "DRAW" | "REMATCH" | "SWAP" | null;
+  rematchId: number | null;
+  swapped: boolean;
   undoRequestedBy: "WHITE" | "BLACK" | null;
   undoRequestId: string | null;
 }
