@@ -30,6 +30,42 @@ class ConcurrentJoinTests {
     private com.chess3d.backend.repository.GameRepository games;
 
     @Test
+    void staleMovesFailEvenAfterUndoAndAfterTurnReturns() {
+        var host = service.createGame(new CreateGameRequest("Alice"));
+        Long id = host.game().id();
+        String white = "Bearer " + host.token();
+        String black = "Bearer " + service.joinGame(id, "Bob").token();
+        var move = service.makeMove(id, white, "e2e4", 0);
+        var pending = service.undoLastMove(id, white, new UndoMoveRequest(REQUEST, move.id(), null));
+        service.undoLastMove(id, black, new UndoMoveRequest(ACCEPT, move.id(), pending.undoRequestId()));
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.makeMove(id, white, "e2e4", 0)).getStatusCode());
+        service.makeMove(id, white, "e2e4", 2);
+        service.makeMove(id, black, "e7e5", 3);
+        assertThrows(ResponseStatusException.class, () -> service.makeMove(id, white, "d2d4", 2));
+        assertEquals(2, service.getMoveHistory(id).size());
+    }
+
+    @Test
+    void expiredInvitesRejectJoinsBeforeCleanupAndActiveGamesSurvive() {
+        Long id = service.createGame(new CreateGameRequest("Alice")).game().id();
+        Long active = service.createGame(new CreateGameRequest("Bob")).game().id();
+        service.joinGame(active, "Cat");
+        for (Long key : java.util.List.of(id, active)) {
+            var game = games.findById(key).orElseThrow();
+            org.springframework.test.util.ReflectionTestUtils.setField(game, "createdAt",
+                    java.time.LocalDateTime.now().minusHours(25));
+            games.save(game);
+        }
+        assertEquals("EXPIRED", service.getGameById(id).orElseThrow().gameResult());
+        assertEquals(HttpStatus.GONE, assertThrows(ResponseStatusException.class,
+                () -> service.joinGame(id, "Bob")).getStatusCode());
+        service.expireInvitations();
+        assertEquals("EXPIRED", games.findById(id).orElseThrow().getGameResult());
+        assertEquals("ACTIVE", games.findById(active).orElseThrow().getStatus());
+    }
+
+    @Test
     void closingAnInviteCannotResignAndResignationIsFinal() {
         var invite = service.createGame(new CreateGameRequest("Alice"));
         Long first = invite.game().id();
@@ -43,7 +79,7 @@ class ConcurrentJoinTests {
         String black = "Bearer " + service.joinGame(id, "Bob").token();
         assertThrows(ResponseStatusException.class, () -> service.finishGame(id, white, true));
         assertThrows(ResponseStatusException.class, () -> service.finishGame(id, null, false));
-        var move = service.makeMove(id, white, "e2e4");
+        var move = service.makeMove(id, white, "e2e4", 0);
         var request = new UndoMoveRequest(REQUEST, move.id(), null);
         service.undoLastMove(id, white, request);
         service.finishGame(id, black, false);
@@ -52,7 +88,7 @@ class ConcurrentJoinTests {
         assertEquals("BLACK_RESIGNED", result.gameResult());
         assertNull(result.undoRequestedBy());
         assertThrows(ResponseStatusException.class, () -> service.undoLastMove(id, white, request));
-        assertThrows(ResponseStatusException.class, () -> service.makeMove(id, black, "e7e5"));
+        assertThrows(ResponseStatusException.class, () -> service.makeMove(id, black, "e7e5", 1));
     }
 
     @Test
@@ -65,7 +101,7 @@ class ConcurrentJoinTests {
         game.setCurrentFen(null);
         games.save(game);
         assertEquals(creator.game().currentFen(), service.syncGame(id, null).game().currentFen());
-        var first = service.makeMove(id, white, "e2e4");
+        var first = service.makeMove(id, white, "e2e4", 0);
         game = games.findById(id).orElseThrow();
         game.setCurrentFen(" ");
         games.save(game);
@@ -73,14 +109,14 @@ class ConcurrentJoinTests {
         var idle = service.syncGame(id, first.id());
         assertFalse(idle.reset());
         assertTrue(idle.moves().isEmpty());
-        var second = service.makeMove(id, black, "e7e5");
+        var second = service.makeMove(id, black, "e7e5", 1);
         var delta = service.syncGame(id, first.id());
         assertFalse(delta.reset());
         assertEquals(1, delta.moves().size());
         assertEquals(second.id(), delta.moves().getFirst().id());
         var pending = service.undoLastMove(id, white, new UndoMoveRequest(REQUEST, second.id(), null));
         service.undoLastMove(id, black, new UndoMoveRequest(ACCEPT, second.id(), pending.undoRequestId()));
-        var replacement = service.makeMove(id, black, "c7c5");
+        var replacement = service.makeMove(id, black, "c7c5", 3);
         var reset = service.syncGame(id, second.id());
         assertTrue(reset.reset());
         assertEquals(2, reset.moves().size());
@@ -93,7 +129,7 @@ class ConcurrentJoinTests {
         Long id = creator.game().id();
         String white = "Bearer " + creator.token();
         String black = "Bearer " + service.joinGame(id, "Bob").token();
-        Long move = service.makeMove(id, white, "e2e4").id();
+        Long move = service.makeMove(id, white, "e2e4", 0).id();
         var request = new UndoMoveRequest(REQUEST, move, null);
         var pending = service.undoLastMove(id, black, request);
         assertEquals("BLACK", service.getGameById(id).orElseThrow().undoRequestedBy());
@@ -111,12 +147,36 @@ class ConcurrentJoinTests {
                 () -> service.undoLastMove(id, white, accept)).getStatusCode());
         service.undoLastMove(id, black, new UndoMoveRequest(CANCEL, move, next.undoRequestId()));
         var last = service.undoLastMove(id, black, request);
-        service.makeMove(id, black, "e7e5");
+        service.makeMove(id, black, "e7e5", 1);
         assertNull(service.getGameById(id).orElseThrow().undoRequestId());
         assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
                 () -> service.undoLastMove(id, white,
                         new UndoMoveRequest(ACCEPT, move, last.undoRequestId()))).getStatusCode());
         assertEquals(2, service.getMoveHistory(id).size());
+    }
+
+    @Test
+    void simultaneousDuplicateMovesOnlyCommitOnce() throws Exception {
+        var host = service.createGame(new CreateGameRequest("Alice"));
+        Long id = host.game().id();
+        service.joinGame(id, "Bob");
+        var start = new CyclicBarrier(2);
+        java.util.concurrent.Callable<Boolean> play = () -> {
+            start.await(10, TimeUnit.SECONDS);
+            try {
+                service.makeMove(id, "Bearer " + host.token(), "e2e4", 0);
+                return true;
+            } catch (ResponseStatusException ex) {
+                assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+                return false;
+            }
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(play);
+            var second = pool.submit(play);
+            assertNotEquals(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS));
+        }
+        assertEquals(1, service.getMoveHistory(id).size());
     }
 
     private PlayerSession claim(Long id, String name, CyclicBarrier start) throws Exception {
@@ -145,8 +205,8 @@ class ConcurrentJoinTests {
             assertEquals("ACTIVE", saved.status());
             assertEquals(first != null ? "Bob" : "Carol", saved.blackPlayerName());
             assertEquals(winner.game().blackPlayerName(), saved.blackPlayerName());
-            service.makeMove(id, "Bearer " + white.token(), "e2e4");
-            service.makeMove(id, "Bearer " + winner.token(), "e7e5");
+            service.makeMove(id, "Bearer " + white.token(), "e2e4", 0);
+            service.makeMove(id, "Bearer " + winner.token(), "e7e5", 1);
         }
     }
 }

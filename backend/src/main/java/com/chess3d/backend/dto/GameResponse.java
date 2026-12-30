@@ -13,5 +13,6 @@ public record GameResponse(
                 String gameResult,
                 String currentFen,
                 String undoRequestedBy,
-                String undoRequestId) {
+                String undoRequestId,
+                long boardRevision) {
 }

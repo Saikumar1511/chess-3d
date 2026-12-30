@@ -6,6 +6,17 @@ import { localResult, resultLabel, type LocalGame } from "./services/lobby";
 import "./App.css";
 
 const localKey = "chess.localGames";
+function readLocalGames(): LocalGame[] {
+  const saved: LocalGame[] = JSON.parse(localStorage.getItem(localKey) ?? "[]");
+  const legacy = sessionStorage.getItem(localKey);
+  if (legacy) {
+    saved.push(...JSON.parse(legacy));
+    localStorage.setItem(localKey, JSON.stringify(saved));
+    sessionStorage.removeItem(localKey);
+  }
+  return saved;
+}
+
 const modes = ["One device", "Invite", "Join"] as const;
 type Mode = typeof modes[number];
 
@@ -21,8 +32,13 @@ function App() {
   const [games, setGames] = useState<GameResponse[]>([]);
   const [online, setOnline] = useState<boolean | null>(null);
   const [server, setServer] = useState<GameResponse | null>(null);
-  const [locals, setLocals] = useState<LocalGame[]>(() =>
-    JSON.parse(sessionStorage.getItem(localKey) ?? "[]"));
+  const [locals, setLocals] = useState<LocalGame[]>(() => {
+    try {
+      return readLocalGames();
+    } catch {
+      return [];
+    }
+  });
   const [index, setIndex] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -41,33 +57,65 @@ function App() {
     if (playing) return;
     let disposed = false;
     let timer: number;
+    let request = 0;
     async function refresh() {
+      const current = ++request;
       try {
         const list = await getGames();
-        if (!disposed) {
+        if (!disposed && current === request) {
           setGames(list);
           setOnline(true);
         }
       } catch {
-        if (!disposed) setOnline(false);
+        if (!disposed && current === request) setOnline(false);
       } finally {
-        if (!disposed) timer = window.setTimeout(refresh, 10000);
+        if (!disposed && current === request) timer = window.setTimeout(refresh, 10000);
       }
     }
+    function reconnect() {
+      window.clearTimeout(timer);
+      void refresh();
+    }
+    window.addEventListener("online", reconnect);
     void refresh();
     return () => {
+      window.removeEventListener("online", reconnect);
       disposed = true;
       window.clearTimeout(timer);
     };
   }, [playing]);
 
+  useEffect(() => {
+    function refreshLocal(event: StorageEvent) {
+      if (event.key !== localKey) return;
+      const saved = readLocalGames();
+      if (index !== null && JSON.stringify(saved[index]) !== JSON.stringify(local)) {
+        setIndex(null);
+        setError("This board changed in another tab. Resume to see its latest position.");
+      }
+      setLocals(saved);
+    }
+    window.addEventListener("storage", refreshLocal);
+    return () => window.removeEventListener("storage", refreshLocal);
+  }, [index, local]);
+
   function save(next: LocalGame[]) {
     try {
-      sessionStorage.setItem(localKey, JSON.stringify(next));
+      const latest = readLocalGames();
+      if (JSON.stringify(latest) !== JSON.stringify(locals)) {
+        setLocals(latest);
+        setIndex(null);
+        setError("Your games changed in another tab. Please try again.");
+        return false;
+      }
+      localStorage.setItem(localKey, JSON.stringify(next));
     } catch {
-      setError("Storage is full or unavailable. Keep this page open to keep your moves.");
+      setError("Unable to save this move. Check browser storage and resume the last saved position.");
+      setIndex(null);
+      return false;
     }
     setLocals(next);
+    return true;
   }
 
   function updateLocal(change: Partial<LocalGame>) {
@@ -108,8 +156,7 @@ function App() {
         setError("Choose different names for White and Black.");
         return;
       }
-      save([...locals, { whitePlayerName: playerName, blackPlayerName, moves: [] }]);
-      setIndex(locals.length);
+      if (save([...locals, { whitePlayerName: playerName, blackPlayerName, moves: [] }])) setIndex(locals.length);
       return;
     }
     void run(async () => {
@@ -162,10 +209,12 @@ function App() {
           </button>}
         </header>
         {error && <p role="alert">{error}</p>}
+        {server?.gameResult === "EXPIRED" && <p role="status">This invitation expired after 24 hours. Return to the lobby to invite again.</p>}
+        {server?.gameResult === "CANCELLED" && <p role="status">Invitation cancelled.</p>}
         {waiting && <section className="panel">
           <h2>Waiting for Black</h2>
           <p>Share game ID <strong>#{server.id}</strong>. Your opponent can select Join and enter this ID on their device.</p>
-          <p>The board opens automatically when they join. Returning to the lobby keeps the invitation open.</p>
+          <p>The board opens when they join. Unused invitations expire after 24 hours.</p>
         </section>}
         <ChessBoard game={server} shared={!!shared} ended={local?.ended}
           playerName={(seat === "BLACK" ? board.blackPlayerName : board.whitePlayerName) ?? ""}
@@ -182,7 +231,7 @@ function App() {
       detail: (g.moves.length % 2 ? "Black" : "White") + " to move",
       open: () => { setError(""); setIndex(i); },
     })).reverse(),
-    ...games.filter(g => ownsGame(g.id) && g.gameResult !== "CANCELLED").map(g => ({
+    ...games.filter(g => ownsGame(g.id) && g.gameResult !== "CANCELLED" && g.gameResult !== "EXPIRED").map(g => ({
       ...g, key: "Game #" + g.id, result: g.status === "COMPLETED" ? resultLabel(g.gameResult) : "",
       detail: g.status === "WAITING" ? "Waiting for Black" :
         (g.currentTurn === "WHITE" ? "White" : "Black") + " to move",
@@ -242,8 +291,8 @@ function App() {
       {online === false && <p role="status">Unable to refresh online games. Retrying automatically. You can still play on one device.</p>}
       <section className="library">
         <h2>Your games</h2>
-        <p>Return to the lobby to pause local play or leave an online board. Keep this tab open to resume.</p>
-        {current.length ? current : <p>No games in progress in this tab.</p>}
+        <p>Return to the lobby to pause local play or leave an online board. Resume here even after closing this browser. Clearing site data removes access.</p>
+        {current.length ? current : <p>No games in progress in this browser.</p>}
         {!!history.length && <details><summary>Finished games ({history.length})</summary>{history}</details>}
       </section>
     </main>

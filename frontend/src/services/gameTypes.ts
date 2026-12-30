@@ -7,6 +7,7 @@ export interface GameResponse {
   createdAt: string;
   gameResult: string | null;
   currentFen: string;
+  boardRevision: number;
   undoRequestedBy: "WHITE" | "BLACK" | null;
   undoRequestId: string | null;
 }
@@ -31,6 +32,6 @@ export interface JoinGameRequest {
 }
 
 export interface SubmitMoveRequest {
-  playerName: string;
+  expectedRevision: number;
   uciMove: string;
 }

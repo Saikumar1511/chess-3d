@@ -78,7 +78,7 @@ public class GameController {
         ChessMoveResponse response = gameService.makeMove(
                 id,
                 authorization,
-                request.uciMove());
+                request.uciMove(), request.expectedRevision());
 
         return ResponseEntity.ok(response);
     }

@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
@@ -66,6 +67,19 @@ public class GameService {
             if (MessageDigest.isEqual(digest, game.getBlackTokenHash())) return "BLACK";
         }
         throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "A valid player token is required");
+    }
+
+    private static final int INVITE_HOURS = 24;
+
+    private boolean expired(Game game) {
+        return "WAITING".equals(game.getStatus()) && game.getCreatedAt() != null
+                && !game.getCreatedAt().isAfter(LocalDateTime.now().minusHours(INVITE_HOURS));
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 60000)
+    @Transactional
+    public void expireInvitations() {
+        gameRepository.expireInvitations(LocalDateTime.now().minusHours(INVITE_HOURS));
     }
 
     public PlayerSession createGame(CreateGameRequest request) {
@@ -110,6 +124,9 @@ public class GameService {
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Game not found"));
 
+        if (expired(game) || "EXPIRED".equals(game.getGameResult())) {
+            throw new ResponseStatusException(HttpStatus.GONE, "This invitation has expired");
+        }
         if (!"WAITING".equals(game.getStatus())
                 || game.getBlackPlayerName() != null) {
 
@@ -139,7 +156,7 @@ public class GameService {
     public ChessMoveResponse makeMove(
             Long gameId,
             String authorization,
-            String uciMove) {
+            String uciMove, long expectedRevision) {
 
         // Lock this game row until the transaction finishes.
         Game game = gameRepository.findByIdForUpdate(gameId)
@@ -153,6 +170,10 @@ public class GameService {
         }
 
         String playerColor = requirePlayer(game, authorization);
+
+        if (game.getBoardRevision() != expectedRevision) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The board changed. Please try again.");
+        }
 
         // FEN alone loses previous occurrences. Replay the surviving line after undo.
         List<GameMove> history = gameMoveRepository.findByGameIdOrderByPlyNumberAsc(gameId);
@@ -207,6 +228,7 @@ public class GameService {
         String newFen = board.getFen();
 
         game.clearUndo();
+        game.advanceRevision();
         game.setCurrentFen(newFen);
         game.setCurrentTurn(board.getSideToMove().name());
 
@@ -296,17 +318,19 @@ public class GameService {
                             gameMoveRepository.findByGameIdOrderByPlyNumberAsc(game.getId())).getFen());
         }
 
+        boolean expired = expired(game);
         return new GameResponse(
                 game.getId(),
                 game.getWhitePlayerName(),
                 game.getBlackPlayerName(),
-                game.getStatus(),
+                expired ? "COMPLETED" : game.getStatus(),
                 game.getCurrentTurn(),
                 game.getCreatedAt(),
-                game.getGameResult(),
+                expired ? "EXPIRED" : game.getGameResult(),
                 fen,
                 game.getUndoRequestedBy(),
-                game.getUndoRequestId());
+                game.getUndoRequestId(),
+                game.getBoardRevision());
     }
 
     private ChessMoveResponse toMoveResponse(GameMove move) {
@@ -408,6 +432,7 @@ public class GameService {
         gameMoveRepository.delete(latestMove);
 
         // Restore the game state.
+        game.advanceRevision();
         game.setCurrentFen(previousFen);
         game.setCurrentTurn(board.getSideToMove().name());
         game.setStatus("ACTIVE");
