@@ -97,6 +97,13 @@ public class GameController {
         return ResponseEntity.ok(moves);
     }
 
+    @PostMapping("/{id}/offer")
+    public GameResponse offer(@PathVariable Long id,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam GameService.OfferAction action, @RequestParam long revision) {
+        return gameService.offer(id, authorization, action, revision);
+    }
+
     @PostMapping("/{id}/cancel")
     public GameResponse cancelInvite(@PathVariable Long id,
             @RequestHeader(value = "Authorization", required = false) String authorization) {

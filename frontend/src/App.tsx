@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useMemo, useState } from "react";
+import MatchClock from "./components/MatchClock";
+import { sendOffer, inheritSeats, type OfferAction } from "./services/gameApi";
 import ChessBoard from "./components/ChessBoard";
 import { createGame, finishGame, getGame, getGames, hasSeat, joinGame } from "./services/gameApi";
 import type { GameResponse } from "./services/gameTypes";
-import { localResult, resultLabel, type LocalGame } from "./services/lobby";
+import { newLocal, localClock, localResult, resultLabel, type LocalGame } from "./services/lobby";
 import "./App.css";
 
 const localKey = "chess.localGames";
@@ -25,6 +27,9 @@ function ownsGame(id: number) {
 }
 
 function App() {
+  const awaiting = useRef<number | null>(null);
+  const [minutes, setMinutes] = useState(0);
+  const [clockTick, setClockTick] = useState(Date.now);
   const [mode, setMode] = useState<Mode>("One device");
   const [name, setName] = useState("");
   const [black, setBlack] = useState("");
@@ -44,7 +49,17 @@ function App() {
   const [error, setError] = useState("");
   const local = index === null ? null : locals[index];
   const playing = !!(local || server);
-  const results = useMemo(() => locals.map(localResult), [locals]);
+  const results = useMemo(() => locals.map(g => localResult(g, clockTick)), [locals, clockTick]);
+  useEffect(() => {
+    const now = Date.now();
+    const deadlines = locals.flatMap((g, i) => {
+      if (!g.minutes || results[i] || !g.started) return [];
+      return [g.started + ((g.moves.length % 2 ? g.blackMs : g.whiteMs) ?? 0)];
+    });
+    if (!deadlines.length) return;
+    const timer = window.setTimeout(() => setClockTick(Date.now()), Math.max(0, Math.min(...deadlines) - now));
+    return () => window.clearTimeout(timer);
+  }, [locals, results]);
   const waiting = server?.status === "WAITING";
   const shared = server && hasSeat(server.id, "WHITE") && hasSeat(server.id, "BLACK");
   const seat = server && (shared ? server.currentTurn : hasSeat(server.id, "WHITE") ? "WHITE" : "BLACK");
@@ -114,11 +129,19 @@ function App() {
       setIndex(null);
       return false;
     }
+    setClockTick(Date.now());
     setLocals(next);
     return true;
   }
 
   function updateLocal(change: Partial<LocalGame>) {
+    if (!local || localResult(local)) {
+      setClockTick(Date.now());
+      return;
+    }
+    if (change.moves || change.ended) {
+      change = { ...change, ...localClock(local, Date.now()), drawOffered: false };
+    }
     save(locals.map((game, i) => i === index ? { ...game, ...change } : game));
   }
 
@@ -126,8 +149,10 @@ function App() {
     if (server) setGames(previous => [
       ...previous.filter(game => game.id !== server.id), server,
     ]);
+    awaiting.current = null;
     setServer(null);
     setIndex(null);
+    setClockTick(Date.now());
     setError("");
     setName("");
     setBlack("");
@@ -156,12 +181,12 @@ function App() {
         setError("Choose different names for White and Black.");
         return;
       }
-      if (save([...locals, { whitePlayerName: playerName, blackPlayerName, moves: [] }])) setIndex(locals.length);
+      if (save([...locals, newLocal(playerName, blackPlayerName, minutes)])) setIndex(locals.length);
       return;
     }
     void run(async () => {
       if (!joining) {
-        setServer(await createGame(playerName));
+        setServer(await createGame(playerName, minutes));
         return;
       }
       const number = Number(id);
@@ -191,8 +216,73 @@ function App() {
     }
   }
 
+  const syncBoard = useCallback((next: GameResponse) => {
+    setServer(current => {
+      if (!current || current.id !== next.id || current.boardRevision > next.boardRevision) return current;
+      if (current.status === "COMPLETED" && next.status === "ACTIVE" &&
+          current.boardRevision === next.boardRevision) return current;
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!server || server.status !== "COMPLETED") return;
+    if (server.offeredBy === seat && server.offeredBy) {
+      awaiting.current = server.id;
+    } else if (server.id === awaiting.current) {
+      awaiting.current = null;
+      if (server.rematchId) openRematch(server);
+    }
+  }, [server, seat]);
+
+  function openRematch(game: GameResponse) {
+    inheritSeats(game);
+    const id = game.rematchId;
+    if (id) void run(async () => setServer(await getGame(id)));
+  }
+
+  function offer(action: OfferAction) {
+    if (local) {
+      if (action === "REMATCH" || action === "SWAP") {
+        const { whitePlayerName: w, blackPlayerName: b } = local;
+        const next = newLocal(action === "SWAP" ? b : w, action === "SWAP" ? w : b, local.minutes ?? 0);
+        if (save([...locals, next])) setIndex(locals.length);
+      } else if (action === "ACCEPT") {
+        updateLocal({ ended: true, result: "AGREED_DRAW" });
+      } else updateLocal({ drawOffered: action === "DRAW" });
+    } else if (server && seat) {
+      void run(async () => {
+        const actor = shared && server.offeredBy && action !== "CANCEL"
+          ? (server.offeredBy === "WHITE" ? "BLACK" : "WHITE") : seat;
+        const updated = await sendOffer(server, actor, action);
+        if (updated.rematchId) {
+          inheritSeats(updated);
+          setServer(await getGame(updated.rematchId));
+        } else setServer(updated);
+      });
+    }
+  }
+
   if (board) {
     const finished = index === null ? server?.status === "COMPLETED" : !!results[index];
+    const outcome = index === null ? resultLabel(server?.gameResult ?? null) : results[index];
+    const winner = outcome.startsWith("White wins") ? board.whitePlayerName :
+      outcome.startsWith("Black wins") ? board.blackPlayerName : null;
+    const pending = server?.offeredBy || (!finished && local?.drawOffered);
+    const mine = server && !shared && server.offeredBy === seat;
+    const offerName = !finished ? "draw" : server?.offerType === "SWAP" ? "rematch with swapped colors" : "rematch";
+    const actions = pending ? <>
+      <span>{local ? "Draw offered. Pass to the other player." : (mine ? "You offered a " : "Opponent offered a ") + offerName + "."}</span>
+      {mine ? <button onClick={() => offer("CANCEL")}>Withdraw</button> : <>
+        <button onClick={() => offer("ACCEPT")}>Accept</button>
+        <button onClick={() => offer("DECLINE")}>Decline</button>
+      </>}
+    </> : finished ? server?.rematchId ?
+      <button onClick={() => openRematch(server)}>Open rematch</button> :
+      <>
+        <button onClick={() => offer("REMATCH")}>Rematch</button>
+        <button onClick={() => offer("SWAP")}>Rematch &amp; swap colors</button>
+      </> : <button onClick={() => offer("DRAW")}>Offer draw</button>;
     return (
       <main className="game-container match">
         <header className="match-bar">
@@ -213,13 +303,25 @@ function App() {
         {server?.gameResult === "CANCELLED" && <p role="status">Invitation cancelled.</p>}
         {waiting && <section className="panel">
           <h2>Waiting for Black</h2>
-          <p>Share game ID <strong>#{server.id}</strong>. Your opponent can select Join and enter this ID on their device.</p>
+          <p>{server.minutes ? server.minutes + " minutes per side. " : ""}Share game ID <strong>#{server.id}</strong>. Your opponent can select Join and enter this ID on their device.</p>
           <p>The board opens when they join. Unused invitations expire after 24 hours.</p>
         </section>}
-        <ChessBoard game={server} shared={!!shared} ended={local?.ended}
+        {board.blackPlayerName && <>
+          {finished ? <section className="outcome" role="status">
+            <small>GAME OVER</small>
+            <h2>{winner ? winner + " wins" : outcome}</h2>
+            {winner && <p>{outcome.endsWith("wins") ? outcome + " by checkmate" : outcome}</p>}
+            <fieldset className="match-actions" disabled={busy}>{actions}</fieldset>
+          </section> : <>
+            {!!board.minutes && <MatchClock board={board} />}
+            {!server?.undoRequestedBy && <fieldset className="match-actions" disabled={busy}>{actions}</fieldset>}
+          </>}
+        </>}
+        <ChessBoard key={server ? "server" + server.id : "local" + index}
+          game={server} shared={!!shared} ended={!!local && finished}
           playerName={(seat === "BLACK" ? board.blackPlayerName : board.whitePlayerName) ?? ""}
           initialMoves={local?.moves} onLocalChange={moves => updateLocal({ moves })}
-          onGameUpdated={setServer} />
+          onGameUpdated={syncBoard} />
       </main>
     );
   }
@@ -246,7 +348,7 @@ function App() {
     return rows.filter(row => !!row.result === done).map(row => (
       <div className="match-row" key={row.key}>
         <div><strong>{row.whitePlayerName}{row.blackPlayerName && " vs " + row.blackPlayerName}</strong>
-          <small>{row.key} &middot; {row.result || row.detail}</small>
+          <small>{row.key} {row.minutes ? " / " + row.minutes + " min" : ""} &middot; {row.result || row.detail}</small>
         </div>
         <button disabled={busy} onClick={row.open}>{done ? "Review" : row.blackPlayerName ? "Resume" : "Open invite"}</button>
       </div>
@@ -277,21 +379,25 @@ function App() {
             onChange={e => setBlack(e.target.value)} /></label>}
           {joining && <label>Game ID<input required inputMode="numeric" pattern="[0-9]+" value={id}
             onChange={e => setId(e.target.value)} /></label>}
+          {!joining && <label>Time per side<select value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+            {[0, 3, 5, 10, 15, 30].map(m => <option key={m} value={m}>{m ? m + " min" : "Untimed"}</option>)}
+          </select></label>}
           <button className="primary" disabled={busy || !name.trim() || (isLocal && !black.trim()) || (joining && !id)}>
             {isLocal ? "Start game" : joining ? "Join game" : "Create invite"}
           </button>
         </form>
+        {!joining && minutes > 0 && <p>Clocks run even when you leave the board.</p>}
         {error && <p role="alert">{error}</p>}
         {joining && <div className="invites">
           {!invitations.length && online && <p>No open invitations.</p>}
           {invitations.map(g => <button key={g.id} aria-pressed={id === String(g.id)}
-            onClick={() => setId(String(g.id))}>#{g.id} &middot; {g.whitePlayerName}</button>)}
+            onClick={() => setId(String(g.id))}>#{g.id} &middot; {g.whitePlayerName} ({g.minutes ? g.minutes + " min" : "untimed"})</button>)}
         </div>}
       </section>
       {online === false && <p role="status">Unable to refresh online games. Retrying automatically. You can still play on one device.</p>}
       <section className="library">
         <h2>Your games</h2>
-        <p>Return to the lobby to pause local play or leave an online board. Resume here even after closing this browser. Clearing site data removes access.</p>
+        <p>Timed games keep running in the lobby. Resume here even after closing this browser. Clearing site data removes access.</p>
         {current.length ? current : <p>No games in progress in this browser.</p>}
         {!!history.length && <details><summary>Finished games ({history.length})</summary>{history}</details>}
       </section>

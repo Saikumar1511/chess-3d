@@ -91,13 +91,30 @@ function playerHeaders(id: number, seat: Seat) {
 }
 
 // Create a new game. The creator becomes White.
-export function createGame(whitePlayerName: string) {
-  return claimSeat("/games", "WHITE", JSON.stringify({ whitePlayerName }));
+export function createGame(whitePlayerName: string, minutes: number) {
+  return claimSeat("/games", "WHITE", JSON.stringify({ whitePlayerName, minutes }));
 }
 
 // Retrieve all available games.
-export function getGames() {
-  return apiRequest<GameResponse[]>("/games");
+export function inheritSeats(game: GameResponse) {
+  if (!game.rematchId) return;
+  for (const seat of ["WHITE", "BLACK"] as const) {
+    const token = playerToken(game.id, seat);
+    const next = game.swapped ? (seat === "WHITE" ? "BLACK" : "WHITE") : seat;
+    if (token) localStorage.setItem(seatKey(game.rematchId, next), token);
+  }
+}
+
+export type OfferAction = "DRAW" | "REMATCH" | "SWAP" | "ACCEPT" | "DECLINE" | "CANCEL";
+export function sendOffer(game: GameResponse, seat: Seat, action: OfferAction) {
+  return apiRequest<GameResponse>("/games/" + game.id + "/offer?action=" + action + "&revision=" + game.boardRevision,
+    { method: "POST", headers: playerHeaders(game.id, seat) });
+}
+
+export async function getGames() {
+  const games = await apiRequest<GameResponse[]>("/games");
+  games.filter(g => g.rematchId).sort((a, b) => a.id - b.id).forEach(inheritSeats);
+  return games;
 }
 
 // Retrieve a particular game.

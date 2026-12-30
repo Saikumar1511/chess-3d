@@ -14,5 +14,12 @@ public record GameResponse(
                 String currentFen,
                 String undoRequestedBy,
                 String undoRequestId,
-                long boardRevision) {
+                long boardRevision,
+                int minutes,
+                long whiteMs,
+                long blackMs,
+                String offeredBy,
+                String offerType,
+                Long rematchId,
+                boolean swapped) {
 }

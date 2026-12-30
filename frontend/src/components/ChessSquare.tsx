@@ -5,6 +5,8 @@ interface ChessSquareProps {
   piece: ChessPieceType | null;
   row: number;
   col: number;
+  recent: boolean;
+  checked: boolean;
   isSelected: boolean;
   isLegalTarget: boolean;
   isCaptureTarget: boolean;
@@ -15,6 +17,7 @@ function ChessSquare({
   piece,
   row,
   col,
+  recent, checked,
   isSelected,
   isLegalTarget,
   isCaptureTarget,
@@ -24,7 +27,7 @@ function ChessSquare({
 
   return (
     <div
-      className={`chess-square
+      className={`chess-square ${recent ? "recent" : ""} ${checked ? "in-check" : ""}
         ${isDark ? "dark-square" : "light-square"}
         ${isSelected ? "selected-square" : ""}
         ${isLegalTarget ? "legal-target" : ""}

@@ -86,6 +86,7 @@ public class GameService {
 
         Game game = new Game();
 
+        game.configureClock(request.minutes());
         game.setWhitePlayerName(request.whitePlayerName());
         game.setBlackPlayerName(null);
         game.setStatus("WAITING");
@@ -147,6 +148,7 @@ public class GameService {
         String token = issueToken();
         game.setBlackTokenHash(hash(token));
         game.setBlackPlayerName(blackPlayerName);
+        game.startClock(System.currentTimeMillis());
         game.setStatus("ACTIVE");
 
         return new PlayerSession(toResponse(gameRepository.save(game)), token);
@@ -175,6 +177,8 @@ public class GameService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "The board changed. Please try again.");
         }
 
+        long now = System.currentTimeMillis();
+        requireTime(game, now);
         // FEN alone loses previous occurrences. Replay the surviving line after undo.
         List<GameMove> history = gameMoveRepository.findByGameIdOrderByPlyNumberAsc(gameId);
         Board board = loadBoard(game, history);
@@ -229,6 +233,8 @@ public class GameService {
 
         game.clearUndo();
         game.advanceRevision();
+        game.settleClock(now);
+        game.offer(null, null);
         game.setCurrentFen(newFen);
         game.setCurrentTurn(board.getSideToMove().name());
 
@@ -319,18 +325,23 @@ public class GameService {
         }
 
         boolean expired = expired(game);
+        long now = System.currentTimeMillis();
+        boolean flagged = game.flagged(now);
         return new GameResponse(
                 game.getId(),
                 game.getWhitePlayerName(),
                 game.getBlackPlayerName(),
-                expired ? "COMPLETED" : game.getStatus(),
+                expired || flagged ? "COMPLETED" : game.getStatus(),
                 game.getCurrentTurn(),
                 game.getCreatedAt(),
-                expired ? "EXPIRED" : game.getGameResult(),
+                expired ? "EXPIRED" : flagged ? game.getCurrentTurn() + "_TIMEOUT" : game.getGameResult(),
                 fen,
-                game.getUndoRequestedBy(),
+                flagged ? null : game.getUndoRequestedBy(),
                 game.getUndoRequestId(),
-                game.getBoardRevision());
+                game.getBoardRevision(),
+                game.getMinutes(), game.remaining("WHITE", now), game.remaining("BLACK", now),
+                flagged ? null : game.getOfferedBy(), flagged ? null : game.getOfferType(),
+                game.getRematchId(), game.isSwapped());
     }
 
     private ChessMoveResponse toMoveResponse(GameMove move) {
@@ -344,6 +355,72 @@ public class GameService {
                 move.getCreatedAt());
     }
 
+    private static void requireTime(Game game, long now) {
+        if (game.flagged(now)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Time expired");
+    }
+
+    public enum OfferAction { DRAW, REMATCH, SWAP, ACCEPT, DECLINE, CANCEL }
+
+    @Transactional
+    public GameResponse offer(Long id, String authorization, OfferAction action, long revision) {
+        Game game = gameRepository.findByIdForUpdate(id).orElseThrow(() ->
+                new ResponseStatusException(HttpStatus.NOT_FOUND, "Game not found"));
+        String player = requirePlayer(game, authorization);
+        long now = System.currentTimeMillis();
+        if (game.flagged(now)) {
+            game.settleClock(now);
+            game.setStatus("COMPLETED");
+            game.setGameResult(game.getCurrentTurn() + "_TIMEOUT");
+            game.offer(null, null);
+            game.clearUndo();
+        }
+        if (game.getBlackPlayerName() == null || game.getRematchId() != null ||
+                game.getBoardRevision() != revision || game.getUndoRequestedBy() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Game changed. Refresh the position.");
+        }
+        String by = game.getOfferedBy();
+        switch (action) {
+            case DRAW, REMATCH, SWAP -> {
+                if (by != null || (action == OfferAction.DRAW) != "ACTIVE".equals(game.getStatus())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Offer unavailable");
+                }
+                game.offer(player, action.name());
+            }
+            case ACCEPT, DECLINE, CANCEL -> {
+                if (by == null || (action == OfferAction.CANCEL) != player.equals(by)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Offer unavailable");
+                }
+                if (action == OfferAction.ACCEPT) {
+                    if ("DRAW".equals(game.getOfferType())) {
+                        game.settleClock(now);
+                        game.setStatus("COMPLETED");
+                        game.setGameResult("AGREED_DRAW");
+                    } else {
+                        createRematch(game, now);
+                    }
+                }
+                game.offer(null, null);
+            }
+        }
+        game.advanceRevision();
+        return toResponse(game);
+    }
+
+    private void createRematch(Game original, long now) {
+        boolean swap = "SWAP".equals(original.getOfferType());
+        Game next = new Game();
+        next.setWhitePlayerName(swap ? original.getBlackPlayerName() : original.getWhitePlayerName());
+        next.setBlackPlayerName(swap ? original.getWhitePlayerName() : original.getBlackPlayerName());
+        next.setWhiteTokenHash(swap ? original.getBlackTokenHash() : original.getWhiteTokenHash());
+        next.setBlackTokenHash(swap ? original.getWhiteTokenHash() : original.getBlackTokenHash());
+        next.setCurrentFen(new Board().getFen());
+        next.setCurrentTurn("WHITE");
+        next.setStatus("ACTIVE");
+        next.configureClock(original.getMinutes());
+        next.startClock(now);
+        original.linkRematch(gameRepository.save(next).getId(), swap);
+    }
+
     @Transactional
     public GameResponse finishGame(Long id, String authorization, boolean cancelInvite) {
         Game game = gameRepository.findByIdForUpdate(id)
@@ -353,6 +430,10 @@ public class GameService {
         if (!expected.equals(game.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "The game status has changed");
         }
+        long now = System.currentTimeMillis();
+        requireTime(game, now);
+        game.settleClock(now);
+        game.offer(null, null);
         game.clearUndo();
         game.setStatus("COMPLETED");
         game.setGameResult(cancelInvite ? "CANCELLED" : player + "_RESIGNED");
@@ -369,7 +450,12 @@ public class GameService {
 
         String player = requirePlayer(game, authorization);
 
-        if ("CANCELLED".equals(game.getGameResult()) ||
+        long now = System.currentTimeMillis();
+        requireTime(game, now);
+        if (game.getRematchId() != null || game.getOfferedBy() != null ||
+                (game.getMinutes() > 0 && "COMPLETED".equals(game.getStatus())) ||
+                "AGREED_DRAW".equals(game.getGameResult()) ||
+                "CANCELLED".equals(game.getGameResult()) ||
                 (game.getGameResult() != null && game.getGameResult().endsWith("_RESIGNED"))) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This game has ended");
         }
@@ -433,6 +519,7 @@ public class GameService {
 
         // Restore the game state.
         game.advanceRevision();
+        game.settleClock(now);
         game.setCurrentFen(previousFen);
         game.setCurrentTurn(board.getSideToMove().name());
         game.setStatus("ACTIVE");
