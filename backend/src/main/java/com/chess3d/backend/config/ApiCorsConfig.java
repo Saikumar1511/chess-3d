@@ -17,9 +17,9 @@ public class ApiCorsConfig implements WebMvcConfigurer {
     public void addCorsMappings(CorsRegistry registry) {
         if (origins.length > 0) {
             registry.addMapping("/api/**")
-                    .allowedOrigins(origins)
+                    .allowedOrigins(origins).allowCredentials(true)
                     .allowedMethods("GET", "POST")
-                    .allowedHeaders("Authorization", "Content-Type", "X-Match-Key");
+                    .allowedHeaders("Authorization", "Content-Type", "X-Match-Key", "X-Chess-Client");
         }
     }
 }

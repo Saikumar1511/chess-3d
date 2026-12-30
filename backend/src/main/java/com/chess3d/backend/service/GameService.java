@@ -36,9 +36,22 @@ public class GameService {
     private final GameRepository gameRepository;
     private final GameMoveRepository gameMoveRepository;
 
+    private final Results results;
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 3000)
+    public void settleTimeouts() {
+        gameRepository.overdue(System.currentTimeMillis()).forEach(results::expire);
+    }
+
+    private static String playerName(String fallback) {
+        String name = AccountSession.current();
+        return name == null ? fallback.trim() : name;
+    }
+
     public GameService(
             GameRepository gameRepository,
-            GameMoveRepository gameMoveRepository) {
+            GameMoveRepository gameMoveRepository, Results results) {
+        this.results = results;
 
         this.gameRepository = gameRepository;
         this.gameMoveRepository = gameMoveRepository;
@@ -61,10 +74,12 @@ public class GameService {
     }
 
     private static String requirePlayer(Game game, String authorization) {
+        String accountSeat = game.seatOf(AccountSession.current());
+        if (accountSeat != null) return accountSeat;
         if (authorization != null && authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
             byte[] digest = hash(authorization.substring(7));
-            if (MessageDigest.isEqual(digest, game.getWhiteTokenHash())) return "WHITE";
-            if (MessageDigest.isEqual(digest, game.getBlackTokenHash())) return "BLACK";
+            if (game.getWhiteAccount() == null && MessageDigest.isEqual(digest, game.getWhiteTokenHash())) return "WHITE";
+            if (game.getBlackAccount() == null && MessageDigest.isEqual(digest, game.getBlackTokenHash())) return "BLACK";
         }
         throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "A valid player token is required");
     }
@@ -95,7 +110,8 @@ public class GameService {
         if (invite != null) game.setInviteHash(hash(invite));
         game.setQueueKey(queueKey);
         game.configureClock(request.minutes());
-        game.setWhitePlayerName(request.whitePlayerName());
+        game.setWhiteAccount(AccountSession.current());
+        game.setWhitePlayerName(playerName(request.whitePlayerName()));
         game.setBlackPlayerName(null);
         game.setStatus("WAITING");
         game.setCurrentTurn("WHITE");
@@ -109,14 +125,14 @@ public class GameService {
         game.setWhiteTokenHash(hash(token));
         Game savedGame = gameRepository.save(game);
 
-        return new PlayerSession(toResponse(savedGame), token, invite);
+        return new PlayerSession(toResponse(savedGame), game.getWhiteAccount() == null ? token : null, invite);
     }
 
     public List<GameResponse> getAllGames() {
 
         return gameRepository.findAll()
                 .stream()
-                .filter(game -> !restricted(game))
+                .filter(game -> !restricted(game) || game.seatOf(AccountSession.current()) != null)
                 .map(this::toResponse)
                 .toList();
     }
@@ -147,7 +163,7 @@ public class GameService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "You already have an open search");
         }
         var compatible = queue.stream().filter(g -> g.getMinutes() == request.minutes()
-                && !g.getWhitePlayerName().equalsIgnoreCase(request.whitePlayerName())).toList();
+                && !g.getWhitePlayerName().equalsIgnoreCase(playerName(request.whitePlayerName()))).toList();
         if (compatible.isEmpty()) return createGame(request, key);
         Game opponent = compatible.get(RANDOM.nextInt(compatible.size()));
         opponent.setQueueKey(null);
@@ -174,6 +190,7 @@ public class GameService {
     }
 
     private PlayerSession claimBlack(Game game, String blackPlayerName) {
+        blackPlayerName = playerName(blackPlayerName);
         if (expired(game) || "EXPIRED".equals(game.getGameResult())) {
             throw new ResponseStatusException(HttpStatus.GONE, "This invitation has expired");
         }
@@ -196,11 +213,12 @@ public class GameService {
         }
         String token = issueToken();
         game.setBlackTokenHash(hash(token));
+        game.setBlackAccount(AccountSession.current());
         game.setBlackPlayerName(blackPlayerName);
         game.startClock(System.currentTimeMillis());
         game.setStatus("ACTIVE");
 
-        return new PlayerSession(toResponse(gameRepository.save(game)), token);
+        return new PlayerSession(toResponse(gameRepository.save(game)), game.getBlackAccount() == null ? token : null);
     }
 
     @Transactional
@@ -308,6 +326,7 @@ public class GameService {
 
         GameMove savedMove = gameMoveRepository.save(gameMove);
 
+        results.record(game);
         // Persist the updated game in the same transaction.
         gameRepository.save(game);
 
@@ -390,7 +409,9 @@ public class GameService {
                 game.getBoardRevision(),
                 game.getMinutes(), game.remaining("WHITE", now), game.remaining("BLACK", now),
                 flagged ? null : game.getOfferedBy(), flagged ? null : game.getOfferType(),
-                game.getRematchId(), game.isSwapped(), game.getInviteHash() != null, game.getQueueKey() != null);
+                game.getRematchId(), game.isSwapped(), game.getInviteHash() != null, game.getQueueKey() != null,
+                game.seatOf(AccountSession.current()), game.getWhiteAccount() != null && game.getBlackAccount() != null,
+                game.getRatingChange());
     }
 
     private ChessMoveResponse toMoveResponse(GameMove move) {
@@ -451,6 +472,7 @@ public class GameService {
                 game.offer(null, null);
             }
         }
+        results.record(game);
         game.advanceRevision();
         return toResponse(game);
     }
@@ -458,6 +480,8 @@ public class GameService {
     private void createRematch(Game original, long now) {
         boolean swap = "SWAP".equals(original.getOfferType());
         Game next = new Game();
+        next.setWhiteAccount(swap ? original.getBlackAccount() : original.getWhiteAccount());
+        next.setBlackAccount(swap ? original.getWhiteAccount() : original.getBlackAccount());
         next.setInviteHash(original.getInviteHash());
         next.setWhitePlayerName(swap ? original.getBlackPlayerName() : original.getWhitePlayerName());
         next.setBlackPlayerName(swap ? original.getWhitePlayerName() : original.getBlackPlayerName());
@@ -487,6 +511,7 @@ public class GameService {
         game.clearUndo();
         game.setStatus("COMPLETED");
         game.setGameResult(cancelInvite ? "CANCELLED" : player + "_RESIGNED");
+        results.record(game);
         return toResponse(game);
     }
 
@@ -502,7 +527,7 @@ public class GameService {
 
         long now = System.currentTimeMillis();
         requireTime(game, now);
-        if (game.getRematchId() != null || game.getOfferedBy() != null ||
+        if (game.getRatingChange() != null || game.getRematchId() != null || game.getOfferedBy() != null ||
                 (game.getMinutes() > 0 && "COMPLETED".equals(game.getStatus())) ||
                 "AGREED_DRAW".equals(game.getGameResult()) ||
                 "CANCELLED".equals(game.getGameResult()) ||

@@ -1,16 +1,16 @@
+import Account, { type Profile } from "./components/Account";
 import { useCallback, useEffect, useRef, useMemo, useState } from "react";
 import PrivateInvite from "./components/PrivateInvite";
 import type { Difficulty } from "./services/computer";
 import MatchClock from "./components/MatchClock";
-import { matchGame, sendOffer, inheritSeats, type OfferAction } from "./services/gameApi";
+import { apiRequest, matchGame, sendOffer, inheritSeats, type OfferAction } from "./services/gameApi";
 import ChessBoard from "./components/ChessBoard";
 import { createGame, finishGame, getGame, getGames, hasSeat, joinGame } from "./services/gameApi";
 import type { GameResponse } from "./services/gameTypes";
 import { newLocal, localClock, localResult, resultLabel, type LocalGame } from "./services/lobby";
 import "./App.css";
 
-const localKey = "chess.localGames";
-function readLocalGames(): LocalGame[] {
+function readLocalGames(localKey: string): LocalGame[] {
   const saved: LocalGame[] = JSON.parse(localStorage.getItem(localKey) ?? "[]");
   const legacy = sessionStorage.getItem(localKey);
   if (legacy) {
@@ -33,6 +33,31 @@ function ownsGame(id: number) {
 }
 
 function App() {
+  const [profile, change] = useState<Profile | null | undefined>();
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ profile?: Profile }>("/account")
+      .then(data => { if (active) change(data.profile ?? null); })
+      .catch(() => { if (active) change(null); });
+    return () => { active = false; };
+  }, []);
+  if (profile === undefined) return <main className="game-container lobby">Loading games...</main>;
+  return <Lobby key={profile?.username ?? ""} profile={profile} change={change} />;
+}
+
+function Lobby({ profile, change }: { profile: Profile | null; change: (p: Profile | null) => void }) {
+  const username = profile?.username;
+  const localKey = "chess.localGames" + (username ? "." + username : "");
+  const [archiveError, setArchiveError] = useState("");
+  const archived = useRef(new Set<string>());
+  const newGame = (white: string, black: string, time: number) => {
+    const game = newLocal(white, black, time);
+    if (username) {
+      game.owner = username;
+      game.archiveId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+    }
+    return game;
+  };
   const awaiting = useRef<number | null>(null);
   const [minutes, setMinutes] = useState(0);
   const [clockTick, setClockTick] = useState(Date.now);
@@ -63,7 +88,7 @@ function App() {
   const [server, setServer] = useState<GameResponse | null>(null);
   const [locals, setLocals] = useState<LocalGame[]>(() => {
     try {
-      return readLocalGames();
+      return readLocalGames(localKey);
     } catch {
       return [];
     }
@@ -84,9 +109,46 @@ function App() {
     const timer = window.setTimeout(() => setClockTick(Date.now()), Math.max(0, Math.min(...deadlines) - now));
     return () => window.clearTimeout(timer);
   }, [locals, results]);
+  useEffect(() => {
+    if (!username || playing) return;
+    let disposed = false;
+    apiRequest<string[]>("/account/history").then(entries => {
+      if (disposed) return;
+      const records: LocalGame[] = [];
+      for (const entry of entries) {
+        try {
+          const game: LocalGame = JSON.parse(entry);
+          if (!game.archiveId || game.owner !== username || typeof game.whitePlayerName !== "string" ||
+              typeof game.blackPlayerName !== "string" || !Array.isArray(game.moves) || !localResult(game)) continue;
+          archived.current.add(game.archiveId);
+          records.push(game);
+        } catch { /* Ignore malformed legacy entries. */ }
+      }
+      const current = readLocalGames(localKey);
+      const missing = records.filter(g => !current.some(item => item.archiveId === g.archiveId));
+      if (missing.length) {
+        const next = [...current, ...missing];
+        localStorage.setItem(localKey, JSON.stringify(next));
+        setLocals(next);
+      }
+    }).catch(() => { if (!disposed) setArchiveError("Unable to load your saved local history."); });
+    return () => { disposed = true; };
+  }, [username, playing, localKey]);
+
+  useEffect(() => {
+    if (!username) return;
+    for (const [i, game] of locals.entries()) {
+      const id = game.archiveId;
+      if (!results[i] || !id || game.owner !== username || archived.current.has(id)) continue;
+      archived.current.add(id);
+      apiRequest("/account/history", { method: "POST", body: JSON.stringify({ id, content: JSON.stringify(game) }) })
+        .then(() => setArchiveError(""))
+        .catch(() => { archived.current.delete(id); setArchiveError("Saved locally. Sign in and refresh to retry history sync."); });
+    }
+  }, [username, locals, results, online, playing]);
   const waiting = server?.status === "WAITING";
-  const shared = server && hasSeat(server.id, "WHITE") && hasSeat(server.id, "BLACK");
-  const seat = !spectator && server && (shared ? server.currentTurn : hasSeat(server.id, "WHITE") ? "WHITE" : "BLACK");
+  const shared = server && !server.accountSeat && hasSeat(server.id, "WHITE") && hasSeat(server.id, "BLACK");
+  const seat = !spectator && server && (server.accountSeat ?? (shared ? server.currentTurn : hasSeat(server.id, "WHITE") ? "WHITE" : "BLACK"));
   const board = local ?? server;
   const isLocal = mode === "One device";
   const vsComputer = mode === "Computer";
@@ -104,6 +166,8 @@ function App() {
       const current = ++request;
       try {
         const list = await getGames();
+        const account = await apiRequest<{ profile?: Profile }>("/account");
+        if (!disposed && current === request) change(account.profile ?? null);
         if (!disposed && current === request) {
           setGames(list);
           setOnline(true);
@@ -125,12 +189,12 @@ function App() {
       disposed = true;
       window.clearTimeout(timer);
     };
-  }, [playing]);
+  }, [playing, change]);
 
   useEffect(() => {
     function refreshLocal(event: StorageEvent) {
       if (event.key !== localKey) return;
-      const saved = readLocalGames();
+      const saved = readLocalGames(localKey);
       if (index !== null && JSON.stringify(saved[index]) !== JSON.stringify(local)) {
         setIndex(null);
         setError("This board changed in another tab. Resume to see its latest position.");
@@ -139,11 +203,11 @@ function App() {
     }
     window.addEventListener("storage", refreshLocal);
     return () => window.removeEventListener("storage", refreshLocal);
-  }, [index, local]);
+  }, [index, local, localKey]);
 
   function save(next: LocalGame[]) {
     try {
-      const latest = readLocalGames();
+      const latest = readLocalGames(localKey);
       if (JSON.stringify(latest) !== JSON.stringify(locals)) {
         setLocals(latest);
         setIndex(null);
@@ -201,12 +265,12 @@ function App() {
   }
 
   function start() {
-    const playerName = name.trim();
+    const playerName = username ?? name.trim();
     const blackPlayerName = black.trim();
     setError("");
     if (!playerName || (isLocal && !blackPlayerName)) return;
     if (vsComputer) {
-      const game = newLocal(playerName, "Computer (" + difficulty + ")", minutes);
+      const game = newGame(playerName, "Computer (" + difficulty + ")", minutes);
       game.computer = { difficulty, color: "b" };
       if (save([...locals, game])) setIndex(locals.length);
       return;
@@ -216,12 +280,12 @@ function App() {
         setError("Choose different names for White and Black.");
         return;
       }
-      if (save([...locals, newLocal(playerName, blackPlayerName, minutes)])) setIndex(locals.length);
+      if (save([...locals, newGame(playerName, blackPlayerName, minutes)])) setIndex(locals.length);
       return;
     }
     void run(async () => {
       if (random) {
-        const existing = games.find(g => g.matchmaking && g.status === "WAITING" && ownsGame(g.id));
+        const existing = games.find(g => g.matchmaking && g.status === "WAITING" && (g.accountSeat || ownsGame(g.id)));
         if (existing) {
           const current = await getGame(existing.id);
           if (current.status !== "COMPLETED") {
@@ -238,7 +302,7 @@ function App() {
       }
       const number = Number(id);
       if (!Number.isSafeInteger(number) || number < 1) throw Error("Enter a valid game ID.");
-      if (ownsGame(number)) throw Error("You already have a seat. Open this game from Your games.");
+      if (ownsGame(number) || games.some(g => g.id === number && g.accountSeat)) throw Error("You already have a seat. Open this game from Your games.");
       try {
         setServer(await joinGame(number, playerName, invite?.[2]));
         clearInvite();
@@ -298,7 +362,7 @@ function App() {
     if (local) {
       if (action === "REMATCH" || action === "SWAP") {
         const { whitePlayerName: w, blackPlayerName: b } = local;
-        const next = newLocal(action === "SWAP" ? b : w, action === "SWAP" ? w : b, local.minutes ?? 0);
+        const next = newGame(action === "SWAP" ? b : w, action === "SWAP" ? w : b, local.minutes ?? 0);
         if (local.computer) {
           const color = local.computer.color;
           next.computer = { ...local.computer, color: action === "SWAP" ? (color === "w" ? "b" : "w") : color };
@@ -347,6 +411,7 @@ function App() {
           <div>
             <strong>{board.whitePlayerName} (White) {board.blackPlayerName && <>vs {board.blackPlayerName} (Black)</>}</strong>
             <small>{server ? "Game #" + server.id : local?.computer ? "Computer / " + local.computer.difficulty : "One device"}
+              {server?.rated && " / Rated"}
               {spectator && " / Spectator"}
               {server && !spectator && !shared && (seat === "WHITE" ? " / You are White" : " / You are Black")}
               {shared && " / Shared board"}
@@ -373,6 +438,9 @@ function App() {
           {finished ? <section className="outcome" role="status">
             <small>GAME OVER</small>
             <h2>{winner ? winner + " wins" : outcome}</h2>
+            {server?.accountSeat && server.ratingChange != null && <p>
+              Elo change {server.accountSeat === "WHITE" ? server.ratingChange : -server.ratingChange}
+            </p>}
             {winner && <p>{outcome.endsWith("wins") ? outcome + " by checkmate" : outcome}</p>}
             {!spectator && <fieldset className="match-actions" disabled={busy}>{actions}</fieldset>}
           </section> : <>
@@ -390,15 +458,15 @@ function App() {
     );
   }
 
-  const liveGames = games.filter(g => g.status === "ACTIVE" && !g.privateGame && !ownsGame(g.id));
-  const invitations = games.filter(g => g.status === "WAITING" && !g.privateGame && !g.matchmaking && !ownsGame(g.id));
+  const liveGames = games.filter(g => g.status === "ACTIVE" && !g.privateGame && !g.accountSeat && !ownsGame(g.id));
+  const invitations = games.filter(g => g.status === "WAITING" && !g.privateGame && !g.matchmaking && !g.accountSeat && !ownsGame(g.id));
   const rows = [
     ...locals.map((g, i) => ({
       ...g, key: "Local #" + (i + 1), result: results[i],
       detail: (g.moves.length % 2 ? "Black" : "White") + " to move",
       open: () => { setError(""); setIndex(i); },
     })).reverse(),
-    ...games.filter(g => ownsGame(g.id) && g.gameResult !== "CANCELLED" && g.gameResult !== "EXPIRED").map(g => ({
+    ...games.filter(g => (g.accountSeat || ownsGame(g.id)) && g.gameResult !== "CANCELLED" && g.gameResult !== "EXPIRED").map(g => ({
       ...g, key: (g.privateGame ? "Private #" : "Game #") + g.id, result: g.status === "COMPLETED" ? resultLabel(g.gameResult) : "",
       detail: g.matchmaking ? "Searching" : g.status === "WAITING" ? "Waiting for Black" :
         (g.currentTurn === "WHITE" ? "White" : "Black") + " to move",
@@ -424,7 +492,10 @@ function App() {
 
   return (
     <main className="game-container lobby">
-      <header className="game-header"><h1>ANIMAL CHESS</h1></header>
+      <header className="game-header"><h1>ANIMAL CHESS</h1>
+        <Account profile={profile} change={change} />
+      </header>
+      {archiveError && <p role="alert">{archiveError}</p>}
       <section className="panel">
         <nav aria-label="Play options">
           {modes.map(option => <button key={option} aria-pressed={option === mode} disabled={busy}
@@ -451,7 +522,7 @@ function App() {
           : "Play as White. Anyone with the game ID or access to the lobby can join as Black."}</p>
         <form onSubmit={event => { event.preventDefault(); start(); }}>
           <label>{isLocal ? "White" : "Your name"}
-            <input required placeholder={isLocal ? "White player" : "Your name"} value={name}
+            <input required placeholder={isLocal ? "White player" : "Your name"} readOnly={!!username} value={username ?? name}
               onChange={e => setName(e.target.value)} />
           </label>
           {isLocal && <label>Black<input required placeholder="Black player" value={black}
@@ -467,7 +538,7 @@ function App() {
           {!joining && <label>Time per side<select value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
             {[0, 3, 5, 10, 15, 30].map(m => <option key={m} value={m}>{m ? m + " min" : "Untimed"}</option>)}
           </select></label>}
-          <button className="primary" disabled={busy || !name.trim() || (isLocal && !black.trim()) || (joining && !id)}>
+          <button className="primary" disabled={busy || !(username ?? name).trim() || (isLocal && !black.trim()) || (joining && !id)}>
             {random ? "Find match" : isLocal || vsComputer ? "Start game" : joining ? "Join game" : "Create invite"}
           </button>
         </form>
@@ -483,7 +554,8 @@ function App() {
       {online === false && <p role="status">Unable to refresh online games. Retrying automatically. You can still play on one device.</p>}
       <section className="library">
         <h2>Your games</h2>
-        <p>Timed games keep running in the lobby. Resume here even after closing this browser. Clearing site data removes access.</p>
+        <p>{profile ? "Online games and finished local games follow your account. Unfinished local games stay in this browser." :
+          "Guest games stay in this browser. Clearing site data removes access."} Timed games keep running.</p>
         {current.length ? current : <p>No games in progress in this browser.</p>}
         {!!history.length && <details><summary>Finished games ({history.length})</summary>{history}</details>}
       </section>

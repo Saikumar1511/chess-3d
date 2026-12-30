@@ -495,3 +495,12 @@
   .lobby nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .lobby nav button { font-size: .92rem; padding: 6px 2px; }
 }
+
+.lobby .game-header { flex-wrap: wrap; gap: 12px; }
+.account { flex-basis: 100%; min-width: 0; }
+.account h2 { margin: 0 0 12px; }
+.lobby .account-switch { margin-top: 8px; background: none; border: none; color: #f0c889; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.stats div { text-align: center; background: #171614; padding: 10px 2px; border-radius: 8px; font-size: .85rem; }
+.stats strong { display: block; color: #e8bd75; font-size: 1.35rem; }
+.lobby input[readonly] { color: #ecc98d; }

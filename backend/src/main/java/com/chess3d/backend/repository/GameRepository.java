@@ -13,6 +13,10 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface GameRepository extends JpaRepository<Game, Long> {
+    @Query("SELECT g.id FROM Game g WHERE g.status='ACTIVE' AND g.minutes > 0 AND " +
+           "g.turnStarted + (CASE WHEN g.currentTurn='WHITE' THEN g.whiteMs ELSE g.blackMs END) <= ?1")
+    java.util.List<Long> overdue(long now);
+
     @org.springframework.data.jpa.repository.Modifying
     @Query("UPDATE Game g SET g.status = 'COMPLETED', g.gameResult = 'EXPIRED' " +
             "WHERE g.status = 'WAITING' AND g.createdAt <= :cutoff")

@@ -20,7 +20,7 @@ import static org.mockito.Mockito.*;
 class PlayerSessionTests {
     private final GameRepository games = mock(GameRepository.class);
     private final GameMoveRepository moves = mock(GameMoveRepository.class);
-    private final GameService service = new GameService(games, moves);
+    private final GameService service = new GameService(games, moves, mock(com.chess3d.backend.service.Results.class));
     private String white;
     private String black;
     private final List<GameMove> history = new ArrayList<>();
