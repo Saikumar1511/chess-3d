@@ -19,6 +19,11 @@ public interface GameRepository extends JpaRepository<Game, Long> {
     int expireInvitations(@Param("cutoff") java.time.LocalDateTime cutoff);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT g FROM Game g WHERE g.status='WAITING' AND g.queueKey IS NOT NULL " +
+           "AND g.createdAt > :cutoff ORDER BY g.id")
+    java.util.List<Game> lockQueue(@Param("cutoff") java.time.LocalDateTime cutoff);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT g FROM Game g WHERE g.id = :id")
     Optional<Game> findByIdForUpdate(@Param("id") Long id);
 

@@ -70,6 +70,15 @@ public class Game {
         undoRequestId = null;
     }
 
+    @Column(length = 32)
+    private byte[] inviteHash;
+    private String queueKey;
+
+    public byte[] getInviteHash() { return inviteHash; }
+    public void setInviteHash(byte[] value) { inviteHash = value; }
+    public String getQueueKey() { return queueKey; }
+    public void setQueueKey(String value) { queueKey = value; }
+
     private Integer minutes;
     private Long whiteMs;
     private Long blackMs;

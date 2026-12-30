@@ -21,5 +21,7 @@ public record GameResponse(
                 String offeredBy,
                 String offerType,
                 Long rematchId,
-                boolean swapped) {
+                boolean swapped,
+                boolean privateGame,
+                boolean matchmaking) {
 }

@@ -40,6 +40,14 @@ public class GameController {
                 .body(response);
     }
 
+    // Serialize pairing through transaction commit, including an initially empty queue.
+    @PostMapping("/match")
+    public synchronized ResponseEntity<PlayerSession> match(
+            @Valid @RequestBody CreateGameRequest request,
+            @RequestHeader("X-Match-Key") String key) {
+        return ResponseEntity.ok().header("Cache-Control", "no-store").body(gameService.match(request, key));
+    }
+
     @GetMapping
     public ResponseEntity<java.util.List<GameResponse>> getAllGames() {
 
@@ -48,7 +56,9 @@ public class GameController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<GameResponse> getGameById(@PathVariable Long id) {
+    public ResponseEntity<GameResponse> getGameById(@PathVariable Long id,
+            @RequestHeader(value = "Authorization", required = false) String auth) {
+        gameService.requireReadable(id, auth);
 
         Optional<GameResponse> game = gameService.getGameById(id);
         if (game.isPresent()) {
@@ -64,7 +74,7 @@ public class GameController {
 
         PlayerSession response = gameService.joinGame(
                 id,
-                request.blackPlayerName());
+                request.blackPlayerName(), request.inviteCode());
 
         return ResponseEntity.ok().header("Cache-Control", "no-store").body(response);
     }
@@ -84,13 +94,17 @@ public class GameController {
     }
 
     @GetMapping("/{id}/sync")
-    public GameSync syncGame(@PathVariable Long id, @RequestParam(required = false) Long afterId) {
+    public GameSync syncGame(@PathVariable Long id, @RequestParam(required = false) Long afterId,
+            @RequestHeader(value = "Authorization", required = false) String auth) {
+        gameService.requireReadable(id, auth);
         return gameService.syncGame(id, afterId);
     }
 
     @GetMapping("/{id}/moves")
     public ResponseEntity<List<ChessMoveResponse>> getMoveHistory(
-            @PathVariable Long id) {
+            @PathVariable Long id,
+            @RequestHeader(value = "Authorization", required = false) String auth) {
+        gameService.requireReadable(id, auth);
 
         List<ChessMoveResponse> moves = gameService.getMoveHistory(id);
 

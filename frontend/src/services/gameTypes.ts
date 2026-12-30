@@ -15,6 +15,8 @@ export interface GameResponse {
   offerType: "DRAW" | "REMATCH" | "SWAP" | null;
   rematchId: number | null;
   swapped: boolean;
+  privateGame: boolean;
+  matchmaking: boolean;
   undoRequestedBy: "WHITE" | "BLACK" | null;
   undoRequestId: string | null;
 }
